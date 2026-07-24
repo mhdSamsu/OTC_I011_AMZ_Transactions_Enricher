@@ -1,0 +1,54 @@
+_schema-version: 3.3.0
+ID: OTC_I011_AMZ_Transactions_Enricher
+version: 1.0.0
+description: CAP service combining Amazon SP-API listTransactions with getOrder shipping addresses
+parameters:
+  enable-parallel-deployments: true
+build-parameters:
+  before-all:
+    - builder: custom
+      commands:
+        - npm ci
+        - npx cds build --production
+modules:
+  - name: OTC_I011_AMZ_Transactions_Enricher-srv
+    type: nodejs
+    path: gen/srv
+    parameters:
+      instances: 1
+      buildpack: nodejs_buildpack
+      memory: 1024M
+      disk-quota: 512M
+    build-parameters:
+      builder: npm-ci
+    provides:
+      - name: srv-api
+        properties:
+          srv-url: ${default-url}
+    requires:
+      - name: OTC_I011_AMZ_Transactions_Enricher-auth
+      - name: OTC_I011_AMZ_Transactions_Enricher-destination
+    properties:
+      SP_API_DESTINATION: Amazon_SP_API
+
+resources:
+  - name: OTC_I011_AMZ_Transactions_Enricher-auth
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: xsuaa
+      service-plan: application
+      path: ./xs-security.json
+
+  # Create HTTP destination "Amazon_SP_API" in BTP cockpit:
+  #   URL: https://sellingpartnerapi-na.amazon.com  (or EU/FE)
+  #   ProxyType: Internet
+  #   Authentication: BasicAuthentication
+  #     User     = LWA client id
+  #     Password = LWA client secret
+  #   Additional properties:
+  #     REFRESH_TOKEN, REGION (NA|EU|FE)
+  - name: OTC_I011_AMZ_Transactions_Enricher-destination
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: destination
+      service-plan: lite

@@ -1,0 +1,193 @@
+/**
+ * OTC_I011_AMZ_Transactions_Enricher
+ * ----------------------------------
+ * CAP facade over SP-API Finances listTransactions.
+ * Query parameters mirror listTransactions exactly.
+ * Each returned transaction is enriched with the order shipping address
+ * resolved via Orders getOrder (using the ORDER_ID related identifier).
+ *
+ * EnrichedTransaction mirrors Finances Transaction fields and is @open so
+ * any additional Amazon properties are not stripped from the response.
+ */
+service AmazonTransactionsService @(
+  path     : 'amazon-transactions',
+  requires : 'AmazonTransactions.Read'
+) {
+
+  /**
+   * Shipping enrichment from Orders getOrder (PII – restricted role required).
+   */
+  type ShippingAddress {
+    orderId                 : String;
+    shippingAddressStatus   : String; // RESOLVED | NOT_APPLICABLE | UNAVAILABLE | ERROR
+    shippingAddressMessage  : String;
+    city                    : String;
+    stateOrRegion           : String;
+    countryCode             : String;
+  }
+
+  type CurrencyAmount {
+    currencyCode   : String(3);
+    currencyAmount : Decimal(15, 2);
+  }
+
+  type MarketplaceDetails {
+    marketplaceId   : String;
+    marketplaceName : String;
+  }
+
+  type RelatedIdentifier {
+    relatedIdentifierName  : String;
+    relatedIdentifierValue : String;
+  }
+
+  type SellingPartnerMetadata {
+    sellingPartnerId : String;
+    accountType      : String;
+    marketplaceId    : String;
+  }
+
+  type ItemRelatedIdentifier {
+    itemRelatedIdentifierName  : String;
+    itemRelatedIdentifierValue : String;
+  }
+
+  /**
+   * Money movement detail from Finances (nested up to 3 levels; @open keeps deeper levels).
+   */
+  @open
+  type BreakdownLeaf {
+    breakdownType   : String;
+    breakdownAmount : CurrencyAmount;
+  }
+
+  @open
+  type BreakdownNested {
+    breakdownType   : String;
+    breakdownAmount : CurrencyAmount;
+    breakdowns      : many BreakdownLeaf;
+  }
+
+  @open
+  type Breakdown {
+    breakdownType   : String;
+    breakdownAmount : CurrencyAmount;
+    breakdowns      : many BreakdownNested;
+  }
+
+  /**
+   * Flat union of Finances Context variants (Product, AmazonPay, Payments, etc.).
+   */
+  @open
+  type TransactionContext {
+    contextType         : String;
+    asin                : String;
+    sku                 : String;
+    quantityShipped     : Integer;
+    fulfillmentNetwork  : String;
+    storeName           : String;
+    orderType           : String;
+    channel             : String;
+    paymentType         : String;
+    paymentMethod       : String;
+    paymentReference    : String;
+    paymentDate         : Timestamp;
+    deferralReason      : String;
+    maturityDate        : Timestamp;
+    startTime           : Timestamp;
+    endTime             : Timestamp;
+  }
+
+  @open
+  type TransactionItem {
+    description        : String;
+    relatedIdentifiers : many ItemRelatedIdentifier;
+    totalAmount        : CurrencyAmount;
+    breakdowns         : many Breakdown;
+    contexts           : many TransactionContext;
+  }
+
+  /**
+   * Full Finances Transaction payload, plus enrichment fields.
+   * @open keeps any extra Amazon properties in the OData response.
+   */
+  @open
+  type EnrichedTransaction {
+    sellingPartnerMetadata  : SellingPartnerMetadata;
+    relatedIdentifiers      : many RelatedIdentifier;
+    transactionType         : String;
+    transactionId           : String;
+    transactionStatus       : String;
+    description             : String;
+    postedDate              : Timestamp;
+    totalAmount             : CurrencyAmount;
+    marketplaceDetails      : MarketplaceDetails;
+    items                   : many TransactionItem;
+    contexts                : many TransactionContext;
+    breakdowns              : many Breakdown;
+    shippingAddress         : ShippingAddress;
+  }
+
+  /**
+   * Counts for one deferred/released bucket.
+   */
+  type TransactionStatusSummary {
+    ShipmentCount          : Integer;
+    RefundCount            : Integer;
+    unavailableAddresses   : Integer;
+    Error                  : Integer;
+    total                  : Integer;
+  }
+
+  /**
+   * One bucket (deferred or released) with its transactions and summary counts.
+   */
+  type TransactionStatusGroup {
+    transactions           : many EnrichedTransaction;
+    summary                : TransactionStatusSummary;
+  }
+
+  type ListTransactionsResult {
+    /**
+     * transactionStatus = DEFERRED (funds currently held).
+     */
+    deferred               : TransactionStatusGroup;
+    /**
+     * transactionStatus = RELEASED or DEFERRED_RELEASED (funds available).
+     */
+    released               : TransactionStatusGroup;
+    /**
+     * IANA time zone used for processStart/processEnd and postedDate.
+     * Null/empty when omitted — timestamps stay in UTC (Z).
+     */
+    timezone               : String;
+    processStart           : String;
+    processEnd             : String;
+    processTime            : String; // e.g. "1234ms"
+  }
+
+  /**
+   * Combines Finances listTransactions + Orders getOrder shipping address.
+   * Automatically follows Amazon nextToken until all pages are fetched.
+   *
+   * Example (OData V4):
+   *   GET /odata/v4/amazon-transactions/listTransactionsWithShippingAddress(
+   *     postedAfter='2026-01-01T00:00:00Z',
+   *     marketplaceId='ATVPDKIKX0DER'
+   *   )
+   */
+  function listTransactionsWithShippingAddress(
+    postedAfter            : String,
+    postedBefore           : String,
+    marketplaceId          : String,
+    transactionStatus      : String,
+    relatedIdentifierName  : String,
+    relatedIdentifierValue : String,
+    /**
+     * Optional IANA zone (e.g. America/New_York).
+     * When omitted, timestamps stay in UTC format.
+     */
+    timezone               : String
+  ) returns ListTransactionsResult;
+
+}

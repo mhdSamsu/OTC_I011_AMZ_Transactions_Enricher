@@ -1,0 +1,136 @@
+'use strict';
+
+/**
+ * Load Amazon SP-API / LWA settings from BTP Destination "Amazon_SP_API".
+ *
+ * Expected destination shape (matches BTP cockpit):
+ *   - Authentication: BasicAuthentication
+ *       User     = LWA client id
+ *       Password = LWA client secret
+ *   - Additional properties:
+ *       REFRESH_TOKEN, REGION
+ *       optional: TIMEZONE (IANA id; omit to keep UTC formatting)
+ */
+import { getDestination } from '@sap-cloud-sdk/connectivity';
+import { resolveTimezone } from './timezone.js';
+
+const REGION_ENDPOINTS = {
+  NA: 'https://sellingpartnerapi-na.amazon.com',
+  EU: 'https://sellingpartnerapi-eu.amazon.com',
+  FE: 'https://sellingpartnerapi-fe.amazon.com'
+};
+
+const DEFAULT_DESTINATION_NAME = 'Amazon_SP_API';
+
+/**
+ * @param {string} [destinationName]
+ */
+export async function loadConfigFromDestination(
+  destinationName = process.env.SP_API_DESTINATION || DEFAULT_DESTINATION_NAME
+) {
+  const destination = await getDestination({ destinationName });
+  if (!destination) {
+    throw new Error(
+      `BTP destination '${destinationName}' was not found. ` +
+        `Create HTTP destination Amazon_SP_API (BasicAuthentication + REFRESH_TOKEN / REGION).`
+    );
+  }
+
+  const props = destination.originalProperties || {};
+  const prop = (...keys) => firstNonEmpty(props, destination, keys);
+
+  const region = (
+    prop('REGION', 'SP_API_REGION') ||
+    regionFromUrl(destination.url) ||
+    'NA'
+  ).toUpperCase();
+
+  const endpoint =
+    normalizeEndpoint(destination.url) || REGION_ENDPOINTS[region];
+
+  if (!endpoint || !REGION_ENDPOINTS[region]) {
+    throw new Error(
+      `Unsupported REGION '${region}' on destination '${destinationName}'. Use NA, EU, or FE.`
+    );
+  }
+
+  // BasicAuthentication maps LWA client id/secret to username/password
+  const clientId = prop('username', 'User', 'LWA_CLIENT_ID', 'clientId');
+  const clientSecret = prop('password', 'Password', 'LWA_CLIENT_SECRET', 'clientSecret');
+  const refreshToken = prop('REFRESH_TOKEN', 'SP_API_REFRESH_TOKEN');
+
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw new Error(
+      `Destination '${destinationName}' must provide Basic Auth user/password ` +
+        `(LWA client id/secret) and additional property REFRESH_TOKEN.`
+    );
+  }
+
+  const timezone = resolveTimezone(
+    prop('TIMEZONE', 'SP_API_TIMEZONE') || process.env.TIMEZONE || process.env.SP_API_TIMEZONE
+  );
+
+  return {
+    timezone,
+    lwa: {
+      tokenUrl: prop('LWA_TOKEN_URL') || 'https://api.amazon.com/auth/o2/token',
+      clientId,
+      clientSecret,
+      refreshToken
+    },
+    spApi: {
+      region,
+      endpoint,
+      userAgent:
+        prop('SP_API_USER_AGENT') ||
+        'OTC_I011_AMZ_Transactions_Enricher/1.0 (Language=Node.js; Platform=SAP-BTP-CAP)',
+      orderFetchConcurrency: Number(prop('SP_API_ORDER_CONCURRENCY') || '4'),
+      maxRetries: Number(prop('SP_API_MAX_RETRIES') || '4'),
+      requestTimeoutMs: Number(prop('SP_API_TIMEOUT_MS') || '30000'),
+      maxTransactionPages: Number(prop('SP_API_MAX_TRANSACTION_PAGES') || '500')
+    }
+  };
+}
+
+function firstNonEmpty(props, destination, keys) {
+  for (const key of keys) {
+    const fromProps = props[key];
+    if (fromProps !== undefined && fromProps !== null && String(fromProps) !== '') {
+      return String(fromProps);
+    }
+    const fromDest = destination[key];
+    if (fromDest !== undefined && fromDest !== null && String(fromDest) !== '') {
+      return String(fromDest);
+    }
+  }
+  return undefined;
+}
+
+function normalizeEndpoint(url) {
+  if (!url) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+function regionFromUrl(url) {
+  if (!url) {
+    return null;
+  }
+  const lower = String(url).toLowerCase();
+  if (lower.includes('sellingpartnerapi-eu')) {
+    return 'EU';
+  }
+  if (lower.includes('sellingpartnerapi-fe')) {
+    return 'FE';
+  }
+  if (lower.includes('sellingpartnerapi-na')) {
+    return 'NA';
+  }
+  return null;
+}

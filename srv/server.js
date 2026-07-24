@@ -1,0 +1,52 @@
+'use strict';
+
+/**
+ * CAP server bootstrap.
+ * Loads local .env in development for destination name / local destinations JSON.
+ * SP-API LWA secrets come from BTP Destination (not user-provided env credentials).
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import cds from '@sap/cds';
+import { createXmlAcceptMiddleware } from './lib/xml-accept-middleware.js';
+
+loadLocalEnvFile();
+
+cds.on('bootstrap', (app) => {
+  // Honor Accept: application/xml (and $format=xml) by converting JSON payloads.
+  app.use(createXmlAcceptMiddleware());
+});
+
+function loadLocalEnvFile() {
+  if (process.env.NODE_ENV === 'production') {
+    return;
+  }
+
+  const envPath = resolve(process.cwd(), '.env');
+  if (!existsSync(envPath)) {
+    return;
+  }
+
+  const lines = readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) {
+      continue;
+    }
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (!process.env[key]) {
+      process.env[key] = value;
+    }
+  }
+}

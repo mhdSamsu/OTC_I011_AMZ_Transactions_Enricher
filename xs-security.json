@@ -1,0 +1,36 @@
+{
+  "xsappname": "OTC_I011_AMZ_Transactions_Enricher",
+  "tenant-mode": "dedicated",
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.AmazonTransactions.Read",
+      "description": "Read Amazon transactions enriched with shipping address (PII)"
+    }
+  ],
+  "authorities": [
+    "$XSAPPNAME.AmazonTransactions.Read"
+  ],
+  "attributes": [],
+  "role-templates": [
+    {
+      "name": "AmazonTransactionsReader",
+      "description": "Can invoke listTransactionsWithShippingAddress",
+      "scope-references": [
+        "$XSAPPNAME.AmazonTransactions.Read"
+      ]
+    }
+  ],
+  "role-collections": [
+    {
+      "name": "AmazonTransactionsReaders",
+      "description": "Business users allowed to read enriched Amazon transactions",
+      "role-template-references": [
+        "$XSAPPNAME.AmazonTransactionsReader"
+      ]
+    }
+  ],
+  "authorities-inheritance": false,
+  "oauth2-configuration": {
+    "credential-types": ["binding-secret", "x509"]
+  }
+}
