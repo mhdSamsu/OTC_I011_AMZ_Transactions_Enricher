@@ -78,7 +78,10 @@ Create an HTTP destination named **`Amazon_SP_API`** (or set `SP_API_DESTINATION
 | Key | Default |
 | --- | --- |
 | `TIMEZONE` | _(none — UTC unless request/destination sets it)_ |
-| `SP_API_ORDER_CONCURRENCY` | `4` |
+| `SP_API_GET_ORDERS_RATE` | `0.0167` (getOrders requests/sec) |
+| `SP_API_GET_ORDERS_BURST` | `20` |
+| `SP_API_GET_ORDER_RATE` | `0.5` (getOrder fallback requests/sec) |
+| `SP_API_GET_ORDER_BURST` | `30` |
 | `SP_API_MAX_RETRIES` | `4` |
 | `SP_API_TIMEOUT_MS` | `30000` |
 | `SP_API_USER_AGENT` | `OTC_I011_AMZ_Transactions_Enricher/1.0 (Language=Node.js; Platform=SAP-BTP-CAP)` |

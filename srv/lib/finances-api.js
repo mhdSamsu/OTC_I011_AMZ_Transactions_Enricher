@@ -1,18 +1,30 @@
 'use strict';
 
 /**
- * Finances API v2024-06-19 — listTransactions
+ * Finances API — listTransactions
  * Pages through nextToken until Amazon returns no further pages.
  */
 const DEFAULT_MAX_PAGES = 500;
+const DEFAULT_FINANCES_TRANSACTIONS_PATH = '/finances/2024-06-19/transactions';
 
 export class FinancesApi {
   #client;
   #maxPages;
+  #transactionsPath;
 
-  constructor(client, { maxPages = DEFAULT_MAX_PAGES } = {}) {
+  constructor(
+    client,
+    {
+      maxPages = DEFAULT_MAX_PAGES,
+      financesTransactionsPath = DEFAULT_FINANCES_TRANSACTIONS_PATH
+    } = {}
+  ) {
     this.#client = client;
     this.#maxPages = Math.max(1, maxPages);
+    this.#transactionsPath = normalizeApiPath(
+      financesTransactionsPath,
+      DEFAULT_FINANCES_TRANSACTIONS_PATH
+    );
   }
 
   /**
@@ -21,7 +33,7 @@ export class FinancesApi {
    * @returns {Promise<{ transactions: object[], nextToken: string|null }>}
    */
   async listTransactions(params = {}) {
-    const response = await this.#client.get('/finances/2024-06-19/transactions', {
+    const response = await this.#client.get(this.#transactionsPath, {
       query: {
         postedAfter: params.postedAfter,
         postedBefore: params.postedBefore,
@@ -83,4 +95,13 @@ export class FinancesApi {
       { statusCode: 502, code: 'PAGINATION_LIMIT' }
     );
   }
+}
+
+function normalizeApiPath(value, fallback) {
+  const raw = String(value || fallback || '').trim();
+  if (!raw) {
+    return fallback;
+  }
+  const withLeading = raw.startsWith('/') ? raw : `/${raw}`;
+  return withLeading.replace(/\/+$/, '') || fallback;
 }

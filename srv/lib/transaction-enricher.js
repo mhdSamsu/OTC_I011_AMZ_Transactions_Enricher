@@ -36,10 +36,13 @@ function createServices() {
     return {
       timezone: config.timezone || null,
       financesApi: new FinancesApi(client, {
-        maxPages: config.spApi.maxTransactionPages
+        maxPages: config.spApi.maxTransactionPages,
+        financesTransactionsPath: config.spApi.financesTransactionsPath
       }),
       ordersApi: new OrdersApi(client, {
-        concurrency: config.spApi.orderFetchConcurrency
+        ordersPath: config.spApi.ordersPath,
+        getOrderRatePerSecond: config.spApi.getOrderRatePerSecond,
+        getOrderBurst: config.spApi.getOrderBurst
       })
     };
   });
@@ -78,6 +81,10 @@ export async function listTransactionsWithShippingAddress(rawParams) {
   const processStart = formatTimestamp(processStartMs, timeZone);
 
   const params = validateListTransactionsParams(rawParams, { timeZone });
+  const summaryPeriod = {
+    postedAfter: params.postedAfter ? formatTimestamp(params.postedAfter, timeZone) : null,
+    postedBefore: params.postedBefore ? formatTimestamp(params.postedBefore, timeZone) : null
+  };
 
   // Follow Amazon nextToken until all pages are collected.
   const { transactions: allTransactions } =
@@ -90,7 +97,9 @@ export async function listTransactionsWithShippingAddress(rawParams) {
     .map(extractAmazonOrderId)
     .filter(Boolean);
 
-  const addressByOrderId = await ordersApi.getShippingAddressesByOrderIds(orderIds);
+  const addressByOrderId = await ordersApi.getShippingAddressesByOrderIds(orderIds, {
+    marketplaceId: params.marketplaceId
+  });
   const enriched = enrichTransactions(transactions, addressByOrderId, timeZone);
   const { deferred, released } = partitionByTransactionStatus(enriched);
 
@@ -99,8 +108,8 @@ export async function listTransactionsWithShippingAddress(rawParams) {
   const processTimeMs = processEndMs - processStartMs;
 
   return {
-    deferred: summarizeTransactionGroup(deferred),
-    released: summarizeTransactionGroup(released),
+    deferred: summarizeTransactionGroup(deferred, summaryPeriod),
+    released: summarizeTransactionGroup(released, summaryPeriod),
     timezone: timeZone,
     processStart,
     processEnd,

@@ -101,7 +101,7 @@ function mapErrorToCds(req, error) {
   if (status === 401 || status === 403) {
     return req.error(403, 'Not authorized to call Amazon SP-API.', code);
   }
-  if (status === 429) {
+  if (status === 429 || code === 'SP_API_RATE_LIMIT') {
     return req.error(429, 'Amazon SP-API rate limit exceeded. Retry later.', code);
   }
 

@@ -83,11 +83,35 @@ export async function loadConfigFromDestination(
       endpoint,
       userAgent:
         prop('SP_API_USER_AGENT') ||
+        process.env.SP_API_USER_AGENT ||
         'OTC_I011_AMZ_Transactions_Enricher/1.0 (Language=Node.js; Platform=SAP-BTP-CAP)',
-      orderFetchConcurrency: Number(prop('SP_API_ORDER_CONCURRENCY') || '4'),
-      maxRetries: Number(prop('SP_API_MAX_RETRIES') || '4'),
-      requestTimeoutMs: Number(prop('SP_API_TIMEOUT_MS') || '30000'),
-      maxTransactionPages: Number(prop('SP_API_MAX_TRANSACTION_PAGES') || '500')
+      // SP-API resource paths (MTA env / Destination additional properties)
+      ordersPath:
+        prop('SP_API_ORDERS_PATH') ||
+        process.env.SP_API_ORDERS_PATH ||
+        '/orders/2026-01-01/orders',
+      financesTransactionsPath:
+        prop('SP_API_FINANCES_TRANSACTIONS_PATH') ||
+        process.env.SP_API_FINANCES_TRANSACTIONS_PATH ||
+        '/finances/2024-06-19/transactions',
+      // Orders API v2026-01-01 getOrder (0.5 rps / burst 30)
+      getOrderRatePerSecond: Number(
+        prop('SP_API_GET_ORDER_RATE') || process.env.SP_API_GET_ORDER_RATE || '0.5'
+      ),
+      getOrderBurst: Number(
+        prop('SP_API_GET_ORDER_BURST') || process.env.SP_API_GET_ORDER_BURST || '30'
+      ),
+      maxRetries: Number(
+        prop('SP_API_MAX_RETRIES') || process.env.SP_API_MAX_RETRIES || '4'
+      ),
+      requestTimeoutMs: Number(
+        prop('SP_API_TIMEOUT_MS') || process.env.SP_API_TIMEOUT_MS || '30000'
+      ),
+      maxTransactionPages: Number(
+        prop('SP_API_MAX_TRANSACTION_PAGES') ||
+          process.env.SP_API_MAX_TRANSACTION_PAGES ||
+          '500'
+      )
     }
   };
 }
