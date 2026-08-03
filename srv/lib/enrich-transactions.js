@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Extract Amazon order IDs and merge shipping addresses onto transactions.
- * Passes through every Finances transaction field; only adds enrichment.
+ * Extract Amazon order IDs and merge shipping addresses onto Finances transactions.
+ * Original transaction fields are preserved; only shippingAddress / postedDate are enriched.
  */
 
 import { formatTimestamp } from './timezone.js';

@@ -1,14 +1,15 @@
 'use strict';
 
 /**
- * Composition root for the enrichment use-case.
- * Keeps the CAP handler thin and unit-testable.
+ * Composition root for listTransactions + shipping-address enrichment.
  */
 import { getConfig } from './config.js';
 import { LwaTokenManager } from './lwa-token-manager.js';
 import { SpApiClient } from './sp-api-client.js';
 import { FinancesApi } from './finances-api.js';
 import { OrdersApi } from './orders-api.js';
+import { OrdersReportApi } from './orders-report-api.js';
+import { AddressResolver, ADDRESS_SOURCES } from './address-resolver.js';
 import { validateListTransactionsParams } from './validate-params.js';
 import {
   enrichTransactions,
@@ -19,10 +20,10 @@ import {
 } from './enrich-transactions.js';
 import { formatTimestamp, resolveTimezone } from './timezone.js';
 
+/** Process-wide service graph (destination config + SP-API clients). */
 let shared;
 
 function createServices() {
-  // getConfig is async (destination lookup)
   return getConfig().then((config) => {
     const tokenManager = new LwaTokenManager(config.lwa);
     const client = new SpApiClient({
@@ -33,16 +34,31 @@ function createServices() {
       timeoutMs: config.spApi.requestTimeoutMs
     });
 
+    const ordersApi = new OrdersApi(client, {
+      ordersPath: config.spApi.ordersPath,
+      getOrderRatePerSecond: config.spApi.getOrderRatePerSecond,
+      getOrderBurst: config.spApi.getOrderBurst
+    });
+
+    const reportConfig = config.spApi.report || {};
+    const addressSource = config.spApi.addressSource || ADDRESS_SOURCES.REPORT_THEN_ORDERS;
+    const reportApi =
+      addressSource === ADDRESS_SOURCES.ORDERS
+        ? null
+        : new OrdersReportApi(client, reportConfig);
+
     return {
       timezone: config.timezone || null,
       financesApi: new FinancesApi(client, {
         maxPages: config.spApi.maxTransactionPages,
         financesTransactionsPath: config.spApi.financesTransactionsPath
       }),
-      ordersApi: new OrdersApi(client, {
-        ordersPath: config.spApi.ordersPath,
-        getOrderRatePerSecond: config.spApi.getOrderRatePerSecond,
-        getOrderBurst: config.spApi.getOrderBurst
+      addressResolver: new AddressResolver({
+        ordersApi,
+        reportApi,
+        source: addressSource,
+        reportLookbackMs: reportConfig.lookbackMs,
+        reportLookaheadMs: reportConfig.lookaheadMs
       })
     };
   });
@@ -50,22 +66,12 @@ function createServices() {
 
 async function getServices() {
   if (!shared) {
-    // Cache the promise so concurrent callers share one destination lookup
     shared = createServices();
   }
   return shared;
 }
 
-/**
- * Exposed for tests — allows injecting mocks without env credentials.
- */
-export function __setServicesForTests(services) {
-  shared = services;
-}
-
-/**
- * Request timezone wins when provided; else config/env; else null (UTC format).
- */
+/** Prefer request timezone; otherwise configured / env; otherwise UTC formatting. */
 function resolveRequestTimezone(rawParams, configuredTimezone) {
   const fromRequest = rawParams?.timezone ?? rawParams?.timeZone;
   if (fromRequest !== undefined && fromRequest !== null && String(fromRequest).trim() !== '') {
@@ -74,9 +80,14 @@ function resolveRequestTimezone(rawParams, configuredTimezone) {
   return resolveTimezone(configuredTimezone);
 }
 
-export async function listTransactionsWithShippingAddress(rawParams) {
+/**
+ * @param {object} rawParams — OData function parameters
+ * @param {{ onMetrics?: (metrics: object) => void }} [options]
+ */
+export async function listTransactionsWithShippingAddress(rawParams, options = {}) {
   const processStartMs = Date.now();
-  const { financesApi, ordersApi, timezone: configuredTimezone } = await getServices();
+  const { financesApi, addressResolver, timezone: configuredTimezone } =
+    await getServices();
   const timeZone = resolveRequestTimezone(rawParams || {}, configuredTimezone);
   const processStart = formatTimestamp(processStartMs, timeZone);
 
@@ -86,33 +97,33 @@ export async function listTransactionsWithShippingAddress(rawParams) {
     postedBefore: params.postedBefore ? formatTimestamp(params.postedBefore, timeZone) : null
   };
 
-  // Follow Amazon nextToken until all pages are collected.
   const { transactions: allTransactions } =
     await financesApi.listAllTransactions(params);
 
-  // Only enrich Shipment and Refund; skip all other Finances transaction types.
   const transactions = allTransactions.filter(isShipmentOrRefund);
+  const orderIds = transactions.map(extractAmazonOrderId).filter(Boolean);
 
-  const orderIds = transactions
-    .map(extractAmazonOrderId)
-    .filter(Boolean);
-
-  const addressByOrderId = await ordersApi.getShippingAddressesByOrderIds(orderIds, {
-    marketplaceId: params.marketplaceId
+  const { addresses: addressByOrderId, metrics } = await addressResolver.resolve(orderIds, {
+    marketplaceId: params.marketplaceId,
+    postedAfter: params.postedAfter,
+    postedBefore: params.postedBefore
   });
+
+  if (typeof options.onMetrics === 'function') {
+    options.onMetrics({ ...metrics, financesTransactions: allTransactions.length });
+  }
+
   const enriched = enrichTransactions(transactions, addressByOrderId, timeZone);
   const { deferred, released } = partitionByTransactionStatus(enriched);
 
   const processEndMs = Date.now();
-  const processEnd = formatTimestamp(processEndMs, timeZone);
-  const processTimeMs = processEndMs - processStartMs;
 
   return {
     deferred: summarizeTransactionGroup(deferred, summaryPeriod),
     released: summarizeTransactionGroup(released, summaryPeriod),
     timezone: timeZone,
     processStart,
-    processEnd,
-    processTime: `${processTimeMs}ms`
+    processEnd: formatTimestamp(processEndMs, timeZone),
+    processTime: `${processEndMs - processStartMs}ms`
   };
 }

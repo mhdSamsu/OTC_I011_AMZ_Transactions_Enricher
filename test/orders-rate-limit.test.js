@@ -46,8 +46,7 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
     });
 
     const map = await api.getShippingAddressesByOrderIds(
-      ['111-0000001-0000001', '111-0000001-0000001', '111-0000002-0000002'],
-      { marketplaceId: 'ATVPDKIKX0DER' }
+      ['111-0000001-0000001', '111-0000001-0000001', '111-0000002-0000002']
     );
 
     // Deduped to 2 unique order IDs

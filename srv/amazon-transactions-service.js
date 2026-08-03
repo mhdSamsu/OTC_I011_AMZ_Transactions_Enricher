@@ -6,18 +6,22 @@ import { listTransactionsWithShippingAddress } from './lib/transaction-enricher.
 const LOG = cds.log('amazon-transactions');
 
 /**
- * CAP service handler.
- * Auth is enforced by CDS `@requires: 'AmazonTransactions.Read'` + XSUAA.
- * Business logic lives in lib/ — this file only adapts CAP ↔ use-case.
+ * CAP adapter for AmazonTransactionsService.
+ * Auth: CDS @requires + XSUAA. Business logic lives under srv/lib/.
  */
 export default class AmazonTransactionsService extends cds.ApplicationService {
   async init() {
     this.on('listTransactionsWithShippingAddress', async (req) => {
       const memoryBefore = snapshotMemory();
+      let addressMetrics = null;
 
       try {
-        // req.data holds unbound function parameters (OData V4)
-        const result = await listTransactionsWithShippingAddress(req.data || {});
+        const result = await listTransactionsWithShippingAddress(req.data || {}, {
+          onMetrics: (metrics) => {
+            addressMetrics = metrics;
+            LOG.info('address resolution', metrics);
+          }
+        });
         const memoryAfter = snapshotMemory();
 
         LOG.info('listTransactionsWithShippingAddress completed', {
@@ -27,7 +31,6 @@ export default class AmazonTransactionsService extends cds.ApplicationService {
           deferredRefundCount: result.deferred?.summary?.RefundCount,
           releasedShipmentCount: result.released?.summary?.ShipmentCount,
           releasedRefundCount: result.released?.summary?.RefundCount,
-          // Never log shipping addresses / PII
           deferredUnavailableAddresses: result.deferred?.summary?.unavailableAddresses,
           deferredError: result.deferred?.summary?.Error,
           releasedUnavailableAddresses: result.released?.summary?.unavailableAddresses,
@@ -36,6 +39,10 @@ export default class AmazonTransactionsService extends cds.ApplicationService {
           processEnd: result.processEnd,
           processTime: result.processTime,
           timezone: result.timezone,
+          addressSource: addressMetrics?.source,
+          addressReportUsed: addressMetrics?.reportUsed,
+          addressReportHits: addressMetrics?.reportHits,
+          addressOrdersCalls: addressMetrics?.ordersCalls,
           memoryBefore,
           memoryAfter,
           memoryDelta: diffMemory(memoryBefore, memoryAfter)
@@ -48,6 +55,7 @@ export default class AmazonTransactionsService extends cds.ApplicationService {
           code: error.code || 'UNEXPECTED_ERROR',
           statusCode: error.statusCode || 500,
           message: error.message,
+          addressMetrics,
           memoryBefore,
           memoryAfter,
           memoryDelta: diffMemory(memoryBefore, memoryAfter)
@@ -60,10 +68,7 @@ export default class AmazonTransactionsService extends cds.ApplicationService {
   }
 }
 
-/**
- * Node process memory snapshot for per-call logging (MB, 1 decimal).
- * rss = resident set size; heapUsed = V8 heap in use.
- */
+/** Process memory snapshot for diagnostics (MB, one decimal). */
 function snapshotMemory() {
   const m = process.memoryUsage();
   return {
@@ -103,6 +108,9 @@ function mapErrorToCds(req, error) {
   }
   if (status === 429 || code === 'SP_API_RATE_LIMIT') {
     return req.error(429, 'Amazon SP-API rate limit exceeded. Retry later.', code);
+  }
+  if (status === 504 || code === 'REPORT_TIMEOUT') {
+    return req.error(504, 'Amazon orders report was not ready in time. Retry later.', code);
   }
 
   return req.error(502, 'Upstream Amazon SP-API call failed.', code);

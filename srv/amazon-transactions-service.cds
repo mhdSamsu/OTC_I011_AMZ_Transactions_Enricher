@@ -4,7 +4,8 @@
  * CAP facade over SP-API Finances listTransactions.
  * Query parameters mirror listTransactions exactly.
  * Each returned transaction is enriched with the order shipping address
- * resolved via Orders API v2026-01-01 getOrder (includedData=RECIPIENT).
+ * resolved primarily via Reports (orders flat file), with optional
+ * Orders v2026-01-01 getOrder fallback for IDs the report missed.
  *
  * EnrichedTransaction mirrors Finances Transaction fields and is @open so
  * any additional Amazon properties are not stripped from the response.
@@ -15,8 +16,9 @@ service AmazonTransactionsService @(
 ) {
 
   /**
-   * Shipping enrichment from Orders v2026-01-01 getOrder + RECIPIENT
-   * (role-based PII; RDT not required on this API version).
+   * Shipping enrichment from Reports flat file (ship-city/state/country)
+   * and/or Orders getOrder + RECIPIENT. Role-based PII; RDT not required
+   * for the _GENERAL report type or Orders v2026-01-01.
    */
   type ShippingAddress {
     orderId                 : String;
@@ -170,7 +172,7 @@ service AmazonTransactionsService @(
   }
 
   /**
-   * Combines Finances listTransactions + Orders v2026-01-01 getOrder shipping address.
+   * Combines Finances listTransactions + Reports/Orders shipping address.
    * Automatically follows Amazon nextToken until all pages are fetched.
    *
    * Example (OData V4):

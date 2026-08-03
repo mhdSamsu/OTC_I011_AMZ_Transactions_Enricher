@@ -1,0 +1,316 @@
+'use strict';
+
+import { gunzipSync } from 'node:zlib';
+import { TokenBucketRateLimiter } from './rate-limiter.js';
+import { normalizeApiPath } from './api-path.js';
+
+/**
+ * Reports API 2021-06-30 — bulk shipping-address lookup via orders flat file.
+ *
+ * One report (create → poll → download → parse) replaces N getOrder calls.
+ * Report type GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL does not
+ * require an RDT; Direct-to-Consumer Shipping (Restricted) role is still required.
+ *
+ * @see https://developer-docs.amazon.com/sp-api/docs/report-type-values-order
+ */
+const DEFAULT_REPORT_TYPE = 'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL';
+const DEFAULT_CREATE_PATH = '/reports/2021-06-30/reports';
+const DEFAULT_DOCUMENT_PATH = '/reports/2021-06-30/documents';
+
+const DEFAULT_CREATE_RATE = 0.0167;
+const DEFAULT_CREATE_BURST = 15;
+const DEFAULT_DOCUMENT_RATE = 0.0167;
+const DEFAULT_DOCUMENT_BURST = 15;
+const DEFAULT_POLL_RATE = 2;
+const DEFAULT_POLL_BURST = 15;
+
+const DEFAULT_POLL_INTERVAL_MS = 5_000;
+const DEFAULT_POLL_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
+
+const TERMINAL_STATUSES = new Set(['DONE', 'CANCELLED', 'FATAL']);
+
+export class OrdersReportApi {
+  #client;
+  #reportType;
+  #createPath;
+  #documentPath;
+  #createLimiter;
+  #pollLimiter;
+  #documentLimiter;
+  #pollIntervalMs;
+  #pollTimeoutMs;
+  #maxDocumentBytes;
+
+  constructor(
+    client,
+    {
+      reportType = DEFAULT_REPORT_TYPE,
+      createReportPath = DEFAULT_CREATE_PATH,
+      reportDocumentPath = DEFAULT_DOCUMENT_PATH,
+      createRatePerSecond = DEFAULT_CREATE_RATE,
+      createBurst = DEFAULT_CREATE_BURST,
+      pollRatePerSecond = DEFAULT_POLL_RATE,
+      pollBurst = DEFAULT_POLL_BURST,
+      documentRatePerSecond = DEFAULT_DOCUMENT_RATE,
+      documentBurst = DEFAULT_DOCUMENT_BURST,
+      pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+      pollTimeoutMs = DEFAULT_POLL_TIMEOUT_MS,
+      maxDocumentBytes = DEFAULT_MAX_DOCUMENT_BYTES
+    } = {}
+  ) {
+    this.#client = client;
+    this.#reportType = reportType;
+    this.#createPath = normalizeApiPath(createReportPath, DEFAULT_CREATE_PATH);
+    this.#documentPath = normalizeApiPath(reportDocumentPath, DEFAULT_DOCUMENT_PATH);
+    this.#createLimiter = new TokenBucketRateLimiter({
+      ratePerSecond: createRatePerSecond,
+      burst: createBurst
+    });
+    this.#pollLimiter = new TokenBucketRateLimiter({
+      ratePerSecond: pollRatePerSecond,
+      burst: pollBurst
+    });
+    this.#documentLimiter = new TokenBucketRateLimiter({
+      ratePerSecond: documentRatePerSecond,
+      burst: documentBurst
+    });
+    this.#pollIntervalMs = Math.max(500, pollIntervalMs);
+    this.#pollTimeoutMs = Math.max(this.#pollIntervalMs, pollTimeoutMs);
+    this.#maxDocumentBytes = maxDocumentBytes;
+  }
+
+  /**
+   * @param {{ dataStartTime: string, dataEndTime?: string, marketplaceIds: string[] }} window
+   * @returns {Promise<{
+   *   addresses: Map<string, { city: string|null, stateOrRegion: string|null, countryCode: string|null }>,
+   *   reportId: string|null,
+   *   processingStatus: string,
+   *   rowCount: number,
+   *   bytes: number
+   * }>}
+   */
+  async fetchAddressIndex({ dataStartTime, dataEndTime, marketplaceIds }) {
+    const reportId = await this.#createReport({
+      dataStartTime,
+      dataEndTime,
+      marketplaceIds
+    });
+    const report = await this.#waitForReport(reportId);
+
+    // Amazon cancels order reports when the window contains no eligible data.
+    if (report.processingStatus !== 'DONE' || !report.reportDocumentId) {
+      if (report.processingStatus === 'CANCELLED') {
+        return {
+          addresses: new Map(),
+          reportId,
+          processingStatus: 'CANCELLED',
+          rowCount: 0,
+          bytes: 0
+        };
+      }
+      throw Object.assign(
+        new Error(`Orders report ${reportId} ended with status ${report.processingStatus}`),
+        { statusCode: 502, code: 'REPORT_NOT_AVAILABLE' }
+      );
+    }
+
+    const document = await this.#getReportDocument(report.reportDocumentId);
+    const { text, bytes } = await this.#downloadDocument(document);
+    const { addresses, rowCount } = parseOrdersFlatFile(text);
+
+    return {
+      addresses,
+      reportId,
+      processingStatus: 'DONE',
+      rowCount,
+      bytes
+    };
+  }
+
+  async #createReport({ dataStartTime, dataEndTime, marketplaceIds }) {
+    await this.#createLimiter.acquire();
+
+    const body = {
+      reportType: this.#reportType,
+      marketplaceIds
+    };
+    if (dataStartTime) {
+      body.dataStartTime = dataStartTime;
+    }
+    if (dataEndTime) {
+      body.dataEndTime = dataEndTime;
+    }
+
+    const response = await this.#client.post(this.#createPath, body);
+    const reportId = response?.reportId || response?.payload?.reportId || null;
+    if (!reportId) {
+      throw Object.assign(new Error('createReport did not return a reportId'), {
+        statusCode: 502,
+        code: 'REPORT_CREATE_FAILED'
+      });
+    }
+    return reportId;
+  }
+
+  async #waitForReport(reportId) {
+    const deadline = Date.now() + this.#pollTimeoutMs;
+
+    while (true) {
+      await this.#pollLimiter.acquire();
+      const response = await this.#client.get(`${this.#createPath}/${reportId}`);
+      const report = response?.payload || response || {};
+      const status = String(report.processingStatus || '').toUpperCase();
+
+      if (TERMINAL_STATUSES.has(status)) {
+        return { ...report, processingStatus: status };
+      }
+
+      if (Date.now() >= deadline) {
+        throw Object.assign(
+          new Error(
+            `Orders report ${reportId} not ready within ${this.#pollTimeoutMs}ms (status ${status || 'UNKNOWN'})`
+          ),
+          { statusCode: 504, code: 'REPORT_TIMEOUT', reportId }
+        );
+      }
+
+      await sleep(Math.min(this.#pollIntervalMs, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  async #getReportDocument(reportDocumentId) {
+    await this.#documentLimiter.acquire();
+    const response = await this.#client.get(
+      `${this.#documentPath}/${encodeURIComponent(reportDocumentId)}`
+    );
+    const document = response?.payload || response || {};
+    if (!document.url) {
+      throw Object.assign(new Error('getReportDocument did not return a url'), {
+        statusCode: 502,
+        code: 'REPORT_DOCUMENT_FAILED'
+      });
+    }
+    return document;
+  }
+
+  /**
+   * Pre-signed document URL — fetch WITHOUT the SP-API access token.
+   */
+  async #downloadDocument(document) {
+    const response = await fetch(document.url, {
+      headers: { 'accept-encoding': 'identity' }
+    });
+    if (!response.ok) {
+      throw Object.assign(new Error('Failed to download report document'), {
+        statusCode: 502,
+        code: 'REPORT_DOWNLOAD_FAILED'
+      });
+    }
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength > this.#maxDocumentBytes) {
+      throw Object.assign(
+        new Error(
+          `Report document is ${buffer.byteLength} bytes, over the ${this.#maxDocumentBytes} byte limit`
+        ),
+        { statusCode: 502, code: 'REPORT_TOO_LARGE' }
+      );
+    }
+
+    const payload = isGzip(buffer) ? gunzipSync(buffer) : buffer;
+
+    return {
+      text: decodeReportText(payload, response.headers.get('content-type')),
+      bytes: buffer.byteLength
+    };
+  }
+}
+
+/**
+ * Parses the tab-delimited orders flat file into an order-id keyed address index.
+ * One row per order item — first row with address data wins.
+ */
+export function parseOrdersFlatFile(text) {
+  const addresses = new Map();
+  if (!text) {
+    return { addresses, rowCount: 0 };
+  }
+
+  const lines = text.split(/\r?\n/);
+  const header = lines.shift();
+  if (!header) {
+    return { addresses, rowCount: 0 };
+  }
+
+  const columns = header.split('\t').map((name) => name.trim().toLowerCase());
+  const orderIdIndex = columns.indexOf('amazon-order-id');
+  if (orderIdIndex === -1) {
+    throw Object.assign(
+      new Error('Orders report is missing the amazon-order-id column'),
+      { statusCode: 502, code: 'REPORT_FORMAT_UNEXPECTED' }
+    );
+  }
+
+  const cityIndex = columns.indexOf('ship-city');
+  const stateIndex = columns.indexOf('ship-state');
+  const countryIndex = columns.indexOf('ship-country');
+
+  let rowCount = 0;
+  for (const line of lines) {
+    if (!line.trim()) {
+      continue;
+    }
+    rowCount += 1;
+
+    const fields = line.split('\t');
+    const orderId = (fields[orderIdIndex] || '').trim();
+    if (!orderId) {
+      continue;
+    }
+
+    const address = {
+      city: cell(fields, cityIndex),
+      stateOrRegion: cell(fields, stateIndex),
+      countryCode: cell(fields, countryIndex)
+    };
+
+    const existing = addresses.get(orderId);
+    if (!existing || (!hasAnyValue(existing) && hasAnyValue(address))) {
+      addresses.set(orderId, address);
+    }
+  }
+
+  return { addresses, rowCount };
+}
+
+function cell(fields, index) {
+  if (index === -1) {
+    return null;
+  }
+  const value = (fields[index] || '').trim();
+  return value === '' ? null : value;
+}
+
+function hasAnyValue(address) {
+  return Boolean(address.city || address.stateOrRegion || address.countryCode);
+}
+
+function isGzip(buffer) {
+  return buffer.byteLength > 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
+}
+
+/** Decode report bytes using Content-Type charset when present (NA files may be cp1252). */
+function decodeReportText(buffer, contentType) {
+  const match = /charset=([^;]+)/i.exec(contentType || '');
+  const charset = (match?.[1] || 'utf-8').trim().replace(/^"|"$/g, '');
+  try {
+    return new TextDecoder(charset).decode(buffer);
+  } catch {
+    return new TextDecoder('utf-8').decode(buffer);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

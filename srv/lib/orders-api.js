@@ -1,38 +1,39 @@
 'use strict';
 
 import { TokenBucketRateLimiter } from './rate-limiter.js';
+import { normalizeApiPath } from './api-path.js';
 
 /**
- * Orders API v2026-01-01 helpers.
+ * Orders API v2026-01-01 — per-order shipping address lookup.
  *
- * Resolves shipping addresses via getOrder with includedData=RECIPIENT
- * (replaces deprecated Orders v0 getOrder / getOrderAddress / getOrders).
- *
- * Rate plan defaults: 0.5 rps, burst 30.
+ * Uses getOrder with includedData=RECIPIENT (role-based PII; RDT not required).
+ * Default usage plan: 0.5 rps, burst 30.
  *
  * @see https://developer-docs.amazon.com/sp-api/reference/getorder-3
- * @see https://developer-docs.amazon.com/sp-api/docs/orders-api-migration-guide
  */
-/** Base path for getOrder (without trailing slash or orderId). */
 const DEFAULT_ORDERS_PATH = '/orders/2026-01-01/orders';
 const DEFAULT_GET_ORDER_RATE = 0.5;
 const DEFAULT_GET_ORDER_BURST = 30;
-const RECIPIENT_DATA = 'RECIPIENT';
 
 export class OrdersApi {
   #client;
   #ordersPath;
   #getOrderLimiter;
 
+  /**
+   * @param {import('./sp-api-client.js').SpApiClient} client
+   * @param {{
+   *   ordersPath?: string,
+   *   getOrderRatePerSecond?: number,
+   *   getOrderBurst?: number
+   * }} [options]
+   */
   constructor(
     client,
     {
       ordersPath = DEFAULT_ORDERS_PATH,
       getOrderRatePerSecond = DEFAULT_GET_ORDER_RATE,
-      getOrderBurst = DEFAULT_GET_ORDER_BURST,
-      // Legacy constructor keys from the v0 getOrders path — ignored.
-      getOrdersRatePerSecond: _ignoredRate,
-      getOrdersBurst: _ignoredBurst
+      getOrderBurst = DEFAULT_GET_ORDER_BURST
     } = {}
   ) {
     this.#client = client;
@@ -44,37 +45,25 @@ export class OrdersApi {
   }
 
   /**
+   * Resolve shipping addresses for the given Amazon order IDs (deduplicated).
+   *
    * @param {string[]} orderIds
-   * @param {{ marketplaceId?: string }} [options] — marketplaceId unused by getOrder;
-   *   retained so callers can keep passing Finances filter params.
-   * @returns {Promise<Map<string, { status: string, address?: object, message?: string }>>}
+   * @returns {Promise<Map<string, { status: string, address?: object|null, message?: string|null }>>}
    */
-  async getShippingAddressesByOrderIds(orderIds, options = {}) {
-    void options;
-    const uniqueIds = [...new Set(orderIds.filter(Boolean))];
+  async getShippingAddressesByOrderIds(orderIds) {
+    const uniqueIds = [...new Set((orderIds || []).filter(Boolean))];
     const result = new Map();
-
-    if (uniqueIds.length === 0) {
-      return result;
-    }
 
     for (const orderId of uniqueIds) {
       try {
         await this.#getOrderLimiter.acquire();
         const response = await this.#client.get(
           `${this.#ordersPath}/${encodeURIComponent(orderId)}`,
-          {
-            query: {
-              // Array → repeated query params (includedData=RECIPIENT).
-              includedData: [RECIPIENT_DATA]
-            }
-          }
+          { query: { includedData: ['RECIPIENT'] } }
         );
 
         const order = response?.order || response?.payload?.order || null;
-        const address = normalizeDeliveryAddress(
-          order?.recipient?.deliveryAddress || order?.recipient?.DeliveryAddress
-        );
+        const address = normalizeDeliveryAddress(order?.recipient?.deliveryAddress);
 
         result.set(orderId, {
           status: address ? 'RESOLVED' : 'UNAVAILABLE',
@@ -95,8 +84,7 @@ export class OrdersApi {
 }
 
 /**
- * Map Order.recipient.deliveryAddress → city / stateOrRegion / countryCode.
- * Only these fields are retained (no street, name, phone, or postal code).
+ * Keep only city / stateOrRegion / countryCode (no street, name, phone, or postal code).
  */
 function normalizeDeliveryAddress(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -114,8 +102,8 @@ function normalizeDeliveryAddress(raw) {
   return { city, stateOrRegion, countryCode };
 }
 
+/** Map HTTP failures to a safe, non-PII message for the API response. */
 function sanitizeOrderError(error) {
-  // Never forward raw Amazon payloads that might contain partial PII
   if (error?.statusCode === 403) {
     return 'Access denied — ensure Direct-to-Consumer Shipping (Restricted) role is granted.';
   }
@@ -126,14 +114,4 @@ function sanitizeOrderError(error) {
     return 'Orders API rate limit exceeded (HTTP 429). Retries exhausted; retry later.';
   }
   return 'Unable to resolve shipping address for this order.';
-}
-
-/** Ensure a leading slash and no trailing slash. */
-function normalizeApiPath(value, fallback) {
-  const raw = String(value || fallback || '').trim();
-  if (!raw) {
-    return fallback;
-  }
-  const withLeading = raw.startsWith('/') ? raw : `/${raw}`;
-  return withLeading.replace(/\/+$/, '') || fallback;
 }

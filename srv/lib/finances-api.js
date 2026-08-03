@@ -1,8 +1,9 @@
 'use strict';
 
+import { normalizeApiPath } from './api-path.js';
+
 /**
- * Finances API — listTransactions
- * Pages through nextToken until Amazon returns no further pages.
+ * Finances API v2024-06-19 — listTransactions with nextToken paging.
  */
 const DEFAULT_MAX_PAGES = 500;
 const DEFAULT_FINANCES_TRANSACTIONS_PATH = '/finances/2024-06-19/transactions';
@@ -12,6 +13,10 @@ export class FinancesApi {
   #maxPages;
   #transactionsPath;
 
+  /**
+   * @param {import('./sp-api-client.js').SpApiClient} client
+   * @param {{ maxPages?: number, financesTransactionsPath?: string }} [options]
+   */
   constructor(
     client,
     {
@@ -29,7 +34,7 @@ export class FinancesApi {
 
   /**
    * Single-page listTransactions call.
-   * @param {object} params — same query params as SP-API listTransactions
+   * @param {object} params — SP-API listTransactions query parameters
    * @returns {Promise<{ transactions: object[], nextToken: string|null }>}
    */
   async listTransactions(params = {}) {
@@ -45,7 +50,6 @@ export class FinancesApi {
       }
     });
 
-    // Amazon may wrap the payload; support both shapes for resilience.
     const payload = response?.payload ?? response ?? {};
     return {
       transactions: Array.isArray(payload.transactions) ? payload.transactions : [],
@@ -54,7 +58,7 @@ export class FinancesApi {
   }
 
   /**
-   * Fetches every page until nextToken is absent.
+   * Page through nextToken until exhausted (or maxPages is reached).
    * @returns {Promise<{ transactions: object[], nextToken: null }>}
    */
   async listAllTransactions(params = {}) {
@@ -89,19 +93,8 @@ export class FinancesApi {
     }
 
     throw Object.assign(
-      new Error(
-        `Exceeded max pages (${this.#maxPages}) while paging listTransactions`
-      ),
+      new Error(`Exceeded max pages (${this.#maxPages}) while paging listTransactions`),
       { statusCode: 502, code: 'PAGINATION_LIMIT' }
     );
   }
-}
-
-function normalizeApiPath(value, fallback) {
-  const raw = String(value || fallback || '').trim();
-  if (!raw) {
-    return fallback;
-  }
-  const withLeading = raw.startsWith('/') ? raw : `/${raw}`;
-  return withLeading.replace(/\/+$/, '') || fallback;
 }

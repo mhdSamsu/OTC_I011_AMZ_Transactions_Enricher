@@ -27,11 +27,6 @@ export class SpApiClient {
     this.#timeoutMs = timeoutMs;
   }
 
-  /** Last observed x-amzn-RateLimit-Limit value (if Amazon returned one). */
-  get lastRateLimitHeader() {
-    return this.#lastRateLimitHeader;
-  }
-
   async get(path, { query } = {}) {
     return this.#request('GET', path, { query });
   }
