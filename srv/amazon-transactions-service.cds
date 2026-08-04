@@ -192,7 +192,34 @@ service AmazonTransactionsService @(
      * Optional IANA zone (e.g. America/New_York).
      * When omitted, timestamps stay in UTC format.
      */
-    timezone               : String
+    timezone               : String,
+    /**
+     * Shipping address strategy:
+     * report-then-orders (default) | report | orders
+     */
+    addressSource          : String
+  ) returns ListTransactionsResult;
+
+  /**
+   * Same parameters and response as listTransactionsWithShippingAddress.
+   * Compares Amazon Shipment / Refund rows to S/4HANA sales orders and returns
+   * only transactions that are not yet posted (for delayed Finances catch-up).
+   *
+   * Match rules:
+   *   Shipment — Customer Reference = OrderID-ShipmentID
+   *   Refund   — Customer Reference = OrderID
+   *              AND SKU multiset = Material multiset
+   *              (Amazon SKU: if >1 hyphen, strip last -<segment> before compare)
+   */
+  function listMissingTransactionsWithShippingAddress(
+    postedAfter            : String,
+    postedBefore           : String,
+    marketplaceId          : String,
+    transactionStatus      : String,
+    relatedIdentifierName  : String,
+    relatedIdentifierValue : String,
+    timezone               : String,
+    addressSource          : String
   ) returns ListTransactionsResult;
 
 }

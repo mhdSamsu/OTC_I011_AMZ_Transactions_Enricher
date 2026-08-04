@@ -93,7 +93,6 @@ export async function loadConfigFromDestination(
       maxRetries: Number(cfg('SP_API_MAX_RETRIES', '4')),
       requestTimeoutMs: Number(cfg('SP_API_TIMEOUT_MS', '30000')),
       maxTransactionPages: Number(cfg('SP_API_MAX_TRANSACTION_PAGES', '500')),
-      addressSource: String(cfg('SP_API_ADDRESS_SOURCE', 'report-then-orders')).toLowerCase(),
       report: {
         reportType: cfg(
           'SP_API_ORDERS_REPORT_TYPE',

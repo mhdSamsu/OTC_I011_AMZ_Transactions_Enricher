@@ -14,9 +14,33 @@ GET /odata/v4/amazon-transactions/listTransactionsWithShippingAddress(
   postedAfter='2026-07-29T16:00:00-07:00',
   postedBefore='2026-07-29T16:30:00-07:00',
   marketplaceId='ATVPDKIKX0DER',
+  timezone='America/Los_Angeles',
+  addressSource='report-then-orders'
+)
+```
+
+**Missing / delayed Finances catch-up** (same parameters and response shape). Returns only Shipment / Refund rows that are **not** yet in S/4HANA:
+
+```
+GET /odata/v4/amazon-transactions/listMissingTransactionsWithShippingAddress(
+  postedAfter='2026-07-27T00:00:00-07:00',
+  postedBefore='2026-07-30T00:00:00-07:00',
+  marketplaceId='ATVPDKIKX0DER',
   timezone='America/Los_Angeles'
 )
 ```
+
+| Amazon type | Match to S/4 sales order |
+| --- | --- |
+| Shipment | Customer Reference (`PurchaseOrderByCustomer`) = `{OrderID}-{ShipmentID}` |
+| Refund | Customer Reference = `OrderID` **and** SKU multiset = Material multiset (Amazon SKU with >1 `-` drops last `-<segment>` before compare) |
+
+Requires BTP destination **`S4HANA_SALES`** (or `S4_DESTINATION`). S/4 OData is called with **axios** using OData V2 **`$batch`** (multipart GET parts + CSRF) against the destination URL/auth (optional `TrustAll` / `sap-client`):
+
+| OData entity | Path (default) | Used for |
+| --- | --- | --- |
+| `A_SalesOrder` | `/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder` | Shipment match |
+| `A_CreditMemoRequest` | `/sap/opu/odata/sap/API_CREDIT_MEMO_REQUEST_SRV/A_CreditMemoRequest` | Refund match |
 
 Query parameters match SP-API `listTransactions`, plus optional `timezone` (IANA id).  
 When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
@@ -74,7 +98,7 @@ Map orderId → { city, stateOrRegion, countryCode }
 missing IDs → getOrder (v2026-01-01, includedData=RECIPIENT)
 ```
 
-| `SP_API_ADDRESS_SOURCE` | Behaviour |
+| `addressSource` | Behaviour |
 | --- | --- |
 | `report-then-orders` (default) | Report first; `getOrder` for misses / report failure |
 | `report` | Report only; misses stay `UNAVAILABLE` |
@@ -105,6 +129,8 @@ Create HTTP destination **`Amazon_SP_API`** (or set `SP_API_DESTINATION`):
 
 Optional `TIMEZONE` (destination / env) applies only when the request omits `timezone`. A per-call `timezone` query parameter overrides it.
 
+Also create HTTP destination **`S4HANA_SALES`** to the S/4HANA host (Basic or OAuth). For local on-prem TLS hostname mismatches (Postman with SSL verification off), set destination property **`TrustAll=true`** and **`sap-client=100`** as needed.
+
 ## Configuration (env / MTA / Destination)
 
 Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
@@ -117,12 +143,16 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 | `SP_API_FINANCES_TRANSACTIONS_PATH` | `/finances/2024-06-19/transactions` |
 | `SP_API_CREATE_REPORT_PATH` | `/reports/2021-06-30/reports` |
 | `SP_API_REPORT_DOCUMENT_PATH` | `/reports/2021-06-30/documents` |
+| `S4_DESTINATION` | `S4HANA_SALES` |
+| `S4_SALES_ORDER_PATH` | `/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder` |
+| `S4_CREDIT_MEMO_PATH` | `/sap/opu/odata/sap/API_CREDIT_MEMO_REQUEST_SRV/A_CreditMemoRequest` |
+| `S4_FILTER_BATCH_SIZE` | `50` (refs per GET part inside `$batch`) |
+| `S4_BATCH_MAX_REQUESTS` | `50` (GET parts per `$batch` POST) |
 
-### Address source & report tuning
+### Address report tuning
 
 | Key | Default |
 | --- | --- |
-| `SP_API_ADDRESS_SOURCE` | `report-then-orders` |
 | `SP_API_ORDERS_REPORT_TYPE` | `GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL` |
 | `SP_API_REPORT_POLL_INTERVAL_MS` | `5000` |
 | `SP_API_REPORT_POLL_TIMEOUT_MS` | `300000` |
@@ -146,10 +176,19 @@ Keep **`instances: 1`** in `mta.yaml`. Concurrent enrichments share one Orders t
 ## Local run
 
 1. Copy `.env.example` → `.env`.  
-2. Set the `destinations` JSON in `.env` (same shape as the BTP destination; Cloud SDK local lookup).  
+2. Set the `destinations` JSON in `.env` (same shape as BTP destinations; Cloud SDK local lookup).
+   Include both `Amazon_SP_API` and `S4HANA_SALES`.
 3. `npm install`  
 4. `npm run watch` → http://localhost:4004  
 5. Auth: mocked user `alice` / `alice` (role `AmazonTransactions.Read`).
+
+Example local `destinations` value (single line):
+
+```json
+[{"name":"Amazon_SP_API","url":"https://sellingpartnerapi-na.amazon.com","authentication":"BasicAuthentication","username":"amzn1.application-oa2-client.xxxxxxxx","password":"xxxxxxxx","REFRESH_TOKEN":"Atzr|xxxxxxxx","REGION":"NA"},{"name":"S4HANA_SALES","url":"https://your-s4-host.example.com:44300","authentication":"BasicAuthentication","username":"S4_API_USER","password":"S4_API_PASSWORD","TrustAll":"true","sap-client":"100"}]
+```
+
+For refund matching, axios `$batch`-reads Credit Memo Requests at `S4_CREDIT_MEMO_PATH` (`A_CreditMemoRequest` + `$expand=to_Item`).
 
 ```bash
 npm test

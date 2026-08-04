@@ -8,6 +8,11 @@
  */
 
 import { parseDateTime } from './timezone.js';
+import {
+  ADDRESS_SOURCES,
+  isValidAddressSource,
+  normalizeAddressSource
+} from './address-resolver.js';
 
 const TRANSACTION_STATUSES = new Set(['DEFERRED', 'RELEASED', 'DEFERRED_RELEASED']);
 const RELATED_IDENTIFIER_NAMES = new Set(['ORDER_ID', 'FINANCIAL_EVENT_GROUP_ID']);
@@ -25,7 +30,8 @@ export function validateListTransactionsParams(params = {}, options = {}) {
     marketplaceId,
     transactionStatus,
     relatedIdentifierName,
-    relatedIdentifierValue
+    relatedIdentifierValue,
+    addressSource
   } = params;
 
   const hasRelatedFilter = Boolean(relatedIdentifierName || relatedIdentifierValue);
@@ -84,6 +90,12 @@ export function validateListTransactionsParams(params = {}, options = {}) {
     throw validationError('marketplaceId format looks invalid.');
   }
 
+  if (!isValidAddressSource(addressSource)) {
+    throw validationError(
+      `addressSource must be one of: ${Object.values(ADDRESS_SOURCES).join(', ')}`
+    );
+  }
+
   return {
     // Amazon listTransactions expects UTC instants
     postedAfter: after ? after.toISOString() : undefined,
@@ -91,7 +103,8 @@ export function validateListTransactionsParams(params = {}, options = {}) {
     marketplaceId: marketplaceId || undefined,
     transactionStatus: transactionStatus || undefined,
     relatedIdentifierName: relatedIdentifierName || undefined,
-    relatedIdentifierValue: relatedIdentifierValue || undefined
+    relatedIdentifierValue: relatedIdentifierValue || undefined,
+    addressSource: normalizeAddressSource(addressSource)
   };
 }
 

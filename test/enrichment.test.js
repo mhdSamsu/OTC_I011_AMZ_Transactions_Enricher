@@ -63,6 +63,32 @@ describe('validateListTransactionsParams', () => {
       /transactionStatus must be one of/
     );
   });
+
+  it('defaults addressSource to report-then-orders', () => {
+    const result = validateListTransactionsParams({
+      postedAfter: '2026-01-01T00:00:00Z'
+    });
+    assert.equal(result.addressSource, 'report-then-orders');
+  });
+
+  it('accepts addressSource=orders', () => {
+    const result = validateListTransactionsParams({
+      postedAfter: '2026-01-01T00:00:00Z',
+      addressSource: 'orders'
+    });
+    assert.equal(result.addressSource, 'orders');
+  });
+
+  it('rejects invalid addressSource', () => {
+    assert.throws(
+      () =>
+        validateListTransactionsParams({
+          postedAfter: '2026-01-01T00:00:00Z',
+          addressSource: 'csv'
+        }),
+      /addressSource must be one of/
+    );
+  });
 });
 
 describe('enrichTransactions', () => {
