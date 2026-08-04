@@ -3,7 +3,13 @@
 /**
  * Thin SP-API HTTP client.
  * Auth: LWA access token (SigV4 no longer required).
- * Includes retry/backoff for 429 and 5xx responses.
+ *
+ * 429 handling follows Amazon SP-API usage-plan guidance:
+ * - 429 is retryable
+ * - Prefer Retry-After when present
+ * - Otherwise exponential backoff with jitter
+ * - Read x-amzn-RateLimit-Limit when available (do not hard-depend on it)
+ * @see https://developer-docs.amazon.com/sp-api/docs/usage-plans-and-rate-limits
  */
 export class SpApiClient {
   #endpoint;
@@ -11,6 +17,7 @@ export class SpApiClient {
   #tokenManager;
   #maxRetries;
   #timeoutMs;
+  #lastRateLimitHeader = null;
 
   constructor({ endpoint, userAgent, tokenManager, maxRetries = 4, timeoutMs = 30000 }) {
     this.#endpoint = endpoint.replace(/\/$/, '');
@@ -32,7 +39,16 @@ export class SpApiClient {
     const url = new URL(`${this.#endpoint}${path}`);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
-        if (value !== undefined && value !== null && value !== '') {
+        if (value === undefined || value === null || value === '') {
+          continue;
+        }
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            if (item !== undefined && item !== null && item !== '') {
+              url.searchParams.append(key, String(item));
+            }
+          }
+        } else {
           url.searchParams.set(key, String(value));
         }
       }
@@ -60,6 +76,13 @@ export class SpApiClient {
         }
 
         const response = await fetch(url, init);
+        const rateLimitHeader =
+          response.headers.get('x-amzn-RateLimit-Limit') ||
+          response.headers.get('x-amzn-ratelimit-limit');
+        if (rateLimitHeader) {
+          this.#lastRateLimitHeader = rateLimitHeader;
+        }
+
         const text = await response.text();
         const data = text ? safeJson(text) : null;
 
@@ -71,15 +94,22 @@ export class SpApiClient {
         if (!retryable || attempt > this.#maxRetries) {
           throw Object.assign(new Error(`SP-API ${method} ${path} failed`), {
             statusCode: response.status,
-            code: 'SP_API_ERROR',
-            // Expose Amazon error list only — never credentials
-            details: data?.errors || data
+            code: response.status === 429 ? 'SP_API_RATE_LIMIT' : 'SP_API_ERROR',
+            details: data?.errors || data,
+            rateLimit: rateLimitHeader || this.#lastRateLimitHeader || null
           });
         }
 
-        await sleep(backoffMs(attempt, response.headers.get('retry-after')));
+        // Amazon: repeated 429s require a back-off strategy; honor Retry-After first.
+        await sleep(
+          backoffMs(attempt, response.status, response.headers.get('retry-after'))
+        );
       } catch (error) {
-        if (error.code === 'SP_API_ERROR' || error.code === 'LWA_TOKEN_ERROR') {
+        if (
+          error.code === 'SP_API_ERROR' ||
+          error.code === 'SP_API_RATE_LIMIT' ||
+          error.code === 'LWA_TOKEN_ERROR'
+        ) {
           throw error;
         }
         if (attempt > this.#maxRetries) {
@@ -89,7 +119,7 @@ export class SpApiClient {
             cause: error
           });
         }
-        await sleep(backoffMs(attempt));
+        await sleep(backoffMs(attempt, 0, null));
       } finally {
         clearTimeout(timer);
       }
@@ -105,16 +135,44 @@ function safeJson(text) {
   }
 }
 
-function backoffMs(attempt, retryAfterHeader) {
-  if (retryAfterHeader) {
-    const seconds = Number(retryAfterHeader);
-    if (!Number.isNaN(seconds) && seconds >= 0) {
-      return seconds * 1000;
-    }
+/**
+ * @param {number} attempt — 1-based
+ * @param {number} statusCode
+ * @param {string|null} retryAfterHeader
+ */
+function backoffMs(attempt, statusCode, retryAfterHeader) {
+  const fromHeader = parseRetryAfterMs(retryAfterHeader);
+  if (fromHeader !== null) {
+    // Small jitter so concurrent callers do not retry in lockstep.
+    return fromHeader + Math.floor(Math.random() * 250);
   }
-  // Exponential backoff with jitter: 250ms, 500ms, 1s, 2s...
-  const base = Math.min(8000, 250 * 2 ** (attempt - 1));
+
+  // 429 without Retry-After: longer exponential backoff (Orders getOrder
+  // defaults to 0.5 rps; keep retries from stampeding the quota).
+  if (statusCode === 429) {
+    const base = Math.min(60_000, 2_000 * 2 ** (attempt - 1));
+    return base + Math.floor(Math.random() * 1_000);
+  }
+
+  // 5xx / network: shorter backoff with jitter
+  const base = Math.min(8_000, 250 * 2 ** (attempt - 1));
   return base + Math.floor(Math.random() * 200);
+}
+
+function parseRetryAfterMs(retryAfterHeader) {
+  if (!retryAfterHeader) {
+    return null;
+  }
+  const trimmed = String(retryAfterHeader).trim();
+  const seconds = Number(trimmed);
+  if (!Number.isNaN(seconds) && seconds >= 0) {
+    return seconds * 1000;
+  }
+  const when = Date.parse(trimmed);
+  if (!Number.isNaN(when)) {
+    return Math.max(0, when - Date.now());
+  }
+  return null;
 }
 
 function sleep(ms) {

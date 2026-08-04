@@ -3,13 +3,11 @@
 /**
  * Load Amazon SP-API / LWA settings from BTP Destination "Amazon_SP_API".
  *
- * Expected destination shape (matches BTP cockpit):
- *   - Authentication: BasicAuthentication
- *       User     = LWA client id
- *       Password = LWA client secret
- *   - Additional properties:
- *       REFRESH_TOKEN, REGION
- *       optional: TIMEZONE (IANA id; omit to keep UTC formatting)
+ * Destination shape:
+ * - Authentication: BasicAuthentication (User = LWA client id, Password = LWA secret)
+ * - Additional properties: REFRESH_TOKEN, REGION; optional TIMEZONE and SP_API_* tuning
+ *
+ * Values resolve as: Destination property → process.env → built-in default.
  */
 import { getDestination } from '@sap-cloud-sdk/connectivity';
 import { resolveTimezone } from './timezone.js';
@@ -38,6 +36,7 @@ export async function loadConfigFromDestination(
 
   const props = destination.originalProperties || {};
   const prop = (...keys) => firstNonEmpty(props, destination, keys);
+  const cfg = (key, fallback) => prop(key) || process.env[key] || fallback;
 
   const region = (
     prop('REGION', 'SP_API_REGION') ||
@@ -45,8 +44,7 @@ export async function loadConfigFromDestination(
     'NA'
   ).toUpperCase();
 
-  const endpoint =
-    normalizeEndpoint(destination.url) || REGION_ENDPOINTS[region];
+  const endpoint = normalizeEndpoint(destination.url) || REGION_ENDPOINTS[region];
 
   if (!endpoint || !REGION_ENDPOINTS[region]) {
     throw new Error(
@@ -54,7 +52,6 @@ export async function loadConfigFromDestination(
     );
   }
 
-  // BasicAuthentication maps LWA client id/secret to username/password
   const clientId = prop('username', 'User', 'LWA_CLIENT_ID', 'clientId');
   const clientSecret = prop('password', 'Password', 'LWA_CLIENT_SECRET', 'clientSecret');
   const refreshToken = prop('REFRESH_TOKEN', 'SP_API_REFRESH_TOKEN');
@@ -82,12 +79,41 @@ export async function loadConfigFromDestination(
       region,
       endpoint,
       userAgent:
-        prop('SP_API_USER_AGENT') ||
-        'OTC_I011_AMZ_Transactions_Enricher/1.0 (Language=Node.js; Platform=SAP-BTP-CAP)',
-      orderFetchConcurrency: Number(prop('SP_API_ORDER_CONCURRENCY') || '4'),
-      maxRetries: Number(prop('SP_API_MAX_RETRIES') || '4'),
-      requestTimeoutMs: Number(prop('SP_API_TIMEOUT_MS') || '30000'),
-      maxTransactionPages: Number(prop('SP_API_MAX_TRANSACTION_PAGES') || '500')
+        cfg(
+          'SP_API_USER_AGENT',
+          'OTC_I011_AMZ_Transactions_Enricher/1.0 (Language=Node.js; Platform=SAP-BTP-CAP)'
+        ),
+      ordersPath: cfg('SP_API_ORDERS_PATH', '/orders/2026-01-01/orders'),
+      financesTransactionsPath: cfg(
+        'SP_API_FINANCES_TRANSACTIONS_PATH',
+        '/finances/2024-06-19/transactions'
+      ),
+      getOrderRatePerSecond: Number(cfg('SP_API_GET_ORDER_RATE', '0.5')),
+      getOrderBurst: Number(cfg('SP_API_GET_ORDER_BURST', '30')),
+      maxRetries: Number(cfg('SP_API_MAX_RETRIES', '4')),
+      requestTimeoutMs: Number(cfg('SP_API_TIMEOUT_MS', '30000')),
+      maxTransactionPages: Number(cfg('SP_API_MAX_TRANSACTION_PAGES', '500')),
+      addressSource: String(cfg('SP_API_ADDRESS_SOURCE', 'report-then-orders')).toLowerCase(),
+      report: {
+        reportType: cfg(
+          'SP_API_ORDERS_REPORT_TYPE',
+          'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
+        ),
+        createReportPath: cfg('SP_API_CREATE_REPORT_PATH', '/reports/2021-06-30/reports'),
+        reportDocumentPath: cfg(
+          'SP_API_REPORT_DOCUMENT_PATH',
+          '/reports/2021-06-30/documents'
+        ),
+        createRatePerSecond: Number(cfg('SP_API_CREATE_REPORT_RATE', '0.0167')),
+        createBurst: Number(cfg('SP_API_CREATE_REPORT_BURST', '15')),
+        documentRatePerSecond: Number(cfg('SP_API_REPORT_DOCUMENT_RATE', '0.0167')),
+        documentBurst: Number(cfg('SP_API_REPORT_DOCUMENT_BURST', '15')),
+        pollIntervalMs: Number(cfg('SP_API_REPORT_POLL_INTERVAL_MS', '5000')),
+        pollTimeoutMs: Number(cfg('SP_API_REPORT_POLL_TIMEOUT_MS', '300000')),
+        maxDocumentBytes: Number(cfg('SP_API_REPORT_MAX_BYTES', String(64 * 1024 * 1024))),
+        lookbackMs: Number(cfg('SP_API_REPORT_LOOKBACK_MINUTES', '120')) * 60 * 1000,
+        lookaheadMs: Number(cfg('SP_API_REPORT_LOOKAHEAD_MINUTES', '15')) * 60 * 1000
+      }
     }
   };
 }

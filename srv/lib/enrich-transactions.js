@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Extract Amazon order IDs and merge shipping addresses onto transactions.
- * Passes through every Finances transaction field; only adds enrichment.
+ * Extract Amazon order IDs and merge shipping addresses onto Finances transactions.
+ * Original transaction fields are preserved; only shippingAddress / postedDate are enriched.
  */
 
 import { formatTimestamp } from './timezone.js';
@@ -66,8 +66,10 @@ export function partitionByTransactionStatus(transactions) {
 
 /**
  * Build deferred/released group payload with type and address stats.
+ * @param {object[]} transactions
+ * @param {{ postedAfter?: string, postedBefore?: string }} [period]
  */
-export function summarizeTransactionGroup(transactions) {
+export function summarizeTransactionGroup(transactions, period = {}) {
   const list = transactions || [];
   let ShipmentCount = 0;
   let RefundCount = 0;
@@ -93,6 +95,8 @@ export function summarizeTransactionGroup(transactions) {
   return {
     transactions: list,
     summary: {
+      PostedAfter: period.postedAfter ?? null,
+      PostedBefore: period.postedBefore ?? null,
       ShipmentCount,
       RefundCount,
       unavailableAddresses,

@@ -203,7 +203,22 @@ describe('summarizeTransactionGroup', () => {
     assert.equal(group.summary.unavailableAddresses, 1);
     assert.equal(group.summary.Error, 1);
     assert.equal(group.summary.total, 3);
+    assert.equal(group.summary.PostedAfter, null);
+    assert.equal(group.summary.PostedBefore, null);
     assert.equal(group.transactions.length, 3);
+  });
+
+  it('includes PostedAfter and PostedBefore in summary', () => {
+    const group = summarizeTransactionGroup(
+      [{ transactionType: 'Shipment', shippingAddress: { shippingAddressStatus: 'RESOLVED' } }],
+      {
+        postedAfter: '2026-01-01T00:00:00Z',
+        postedBefore: '2026-01-31T23:59:59Z'
+      }
+    );
+
+    assert.equal(group.summary.PostedAfter, '2026-01-01T00:00:00Z');
+    assert.equal(group.summary.PostedBefore, '2026-01-31T23:59:59Z');
   });
 });
 

@@ -1,7 +1,7 @@
 _schema-version: 3.3.0
 ID: OTC_I011_AMZ_Transactions_Enricher
 version: 1.0.0
-description: CAP service combining Amazon SP-API listTransactions with getOrder shipping addresses
+description: CAP service combining Amazon listTransactions with Reports/Orders shipping addresses
 parameters:
   enable-parallel-deployments: true
 build-parameters:
@@ -18,7 +18,7 @@ modules:
       instances: 1
       buildpack: nodejs_buildpack
       memory: 1024M
-      disk-quota: 512M
+      disk-quota: 1024M
     build-parameters:
       builder: npm-ci
     provides:
@@ -30,6 +30,14 @@ modules:
       - name: OTC_I011_AMZ_Transactions_Enricher-destination
     properties:
       SP_API_DESTINATION: Amazon_SP_API
+      # Amazon SP-API resource paths (no host — host comes from Destination URL)
+      SP_API_ORDERS_PATH: /orders/2026-01-01/orders
+      SP_API_FINANCES_TRANSACTIONS_PATH: /finances/2024-06-19/transactions
+      # Shipping address source: report-then-orders | report | orders
+      SP_API_ADDRESS_SOURCE: report-then-orders
+      SP_API_CREATE_REPORT_PATH: /reports/2021-06-30/reports
+      SP_API_REPORT_DOCUMENT_PATH: /reports/2021-06-30/documents
+      SP_API_REPORT_POLL_TIMEOUT_MS: 300000
 
 resources:
   - name: OTC_I011_AMZ_Transactions_Enricher-auth
