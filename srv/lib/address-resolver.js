@@ -3,7 +3,7 @@
 /**
  * Resolves shipping addresses for Finances ORDER_IDs.
  *
- * Strategies (`SP_API_ADDRESS_SOURCE`):
+ * Strategies (request param `addressSource`):
  * - orders             — Orders getOrder only
  * - report             — Reports flat file only
  * - report-then-orders — report first; getOrder for misses (default)
@@ -22,10 +22,11 @@ export const ADDRESS_SOURCES = Object.freeze({
   REPORT_THEN_ORDERS: 'report-then-orders'
 });
 
+const ADDRESS_SOURCE_VALUES = new Set(Object.values(ADDRESS_SOURCES));
+
 export class AddressResolver {
   #ordersApi;
   #reportApi;
-  #source;
   #lookbackMs;
   #lookaheadMs;
 
@@ -33,7 +34,6 @@ export class AddressResolver {
    * @param {{
    *   ordersApi: import('./orders-api.js').OrdersApi,
    *   reportApi?: import('./orders-report-api.js').OrdersReportApi|null,
-   *   source?: string,
    *   reportLookbackMs?: number,
    *   reportLookaheadMs?: number
    * }} options
@@ -41,25 +41,29 @@ export class AddressResolver {
   constructor({
     ordersApi,
     reportApi = null,
-    source = ADDRESS_SOURCES.REPORT_THEN_ORDERS,
     reportLookbackMs = DEFAULT_LOOKBACK_MS,
     reportLookaheadMs = DEFAULT_LOOKAHEAD_MS
   }) {
     this.#ordersApi = ordersApi;
     this.#reportApi = reportApi;
-    this.#source = normalizeSource(source);
     this.#lookbackMs = reportLookbackMs;
     this.#lookaheadMs = reportLookaheadMs;
   }
 
   /**
    * @param {string[]} orderIds
-   * @param {{ marketplaceId?: string, postedAfter?: string, postedBefore?: string }} options
+   * @param {{
+   *   marketplaceId?: string,
+   *   postedAfter?: string,
+   *   postedBefore?: string,
+   *   source?: string
+   * }} options
    * @returns {Promise<{ addresses: Map<string, object>, metrics: object }>}
    */
   async resolve(orderIds, options = {}) {
+    const source = normalizeAddressSource(options.source);
     const uniqueIds = [...new Set((orderIds || []).filter(Boolean))];
-    const metrics = emptyMetrics(this.#source, uniqueIds.length);
+    const metrics = emptyMetrics(source, uniqueIds.length);
 
     if (uniqueIds.length === 0) {
       return { addresses: new Map(), metrics };
@@ -67,7 +71,7 @@ export class AddressResolver {
 
     const canUseReport =
       this.#reportApi &&
-      this.#source !== ADDRESS_SOURCES.ORDERS &&
+      source !== ADDRESS_SOURCES.ORDERS &&
       Boolean(options.postedAfter) &&
       Boolean(options.marketplaceId);
 
@@ -112,7 +116,7 @@ export class AddressResolver {
       metrics.reportError = error.code || 'REPORT_FAILED';
 
       // report-only: surface the failure. Otherwise fall through to getOrder.
-      if (this.#source === ADDRESS_SOURCES.REPORT) {
+      if (source === ADDRESS_SOURCES.REPORT) {
         throw error;
       }
       metrics.reportFallback = true;
@@ -120,7 +124,7 @@ export class AddressResolver {
 
     const missing = uniqueIds.filter((orderId) => !addresses.has(orderId));
 
-    if (missing.length && this.#source !== ADDRESS_SOURCES.REPORT) {
+    if (missing.length && source !== ADDRESS_SOURCES.REPORT) {
       const { addresses: viaOrders } = await this.#resolveViaOrders(missing, metrics);
       for (const [orderId, entry] of viaOrders) {
         addresses.set(orderId, entry);
@@ -183,6 +187,32 @@ export function buildReportWindow(
   };
 }
 
+/**
+ * Normalize optional request addressSource; empty falls back to default.
+ * @param {unknown} source
+ * @returns {string}
+ */
+export function normalizeAddressSource(source) {
+  if (source === undefined || source === null || String(source).trim() === '') {
+    return ADDRESS_SOURCES.REPORT_THEN_ORDERS;
+  }
+  const value = String(source).trim().toLowerCase();
+  return ADDRESS_SOURCE_VALUES.has(value)
+    ? value
+    : ADDRESS_SOURCES.REPORT_THEN_ORDERS;
+}
+
+/**
+ * @param {unknown} source
+ * @returns {boolean}
+ */
+export function isValidAddressSource(source) {
+  if (source === undefined || source === null || String(source).trim() === '') {
+    return true;
+  }
+  return ADDRESS_SOURCE_VALUES.has(String(source).trim().toLowerCase());
+}
+
 function emptyMetrics(source, orderIds) {
   return {
     source,
@@ -200,20 +230,6 @@ function emptyMetrics(source, orderIds) {
     ordersCalls: 0,
     ordersMs: 0
   };
-}
-
-function normalizeSource(source) {
-  const value = String(source || ADDRESS_SOURCES.REPORT_THEN_ORDERS)
-    .trim()
-    .toLowerCase();
-  if (
-    value === ADDRESS_SOURCES.ORDERS ||
-    value === ADDRESS_SOURCES.REPORT ||
-    value === ADDRESS_SOURCES.REPORT_THEN_ORDERS
-  ) {
-    return value;
-  }
-  return ADDRESS_SOURCES.REPORT_THEN_ORDERS;
 }
 
 function hasAnyValue(address) {

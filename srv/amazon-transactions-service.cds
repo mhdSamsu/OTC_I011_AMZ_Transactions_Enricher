@@ -1,14 +1,9 @@
 /**
  * OTC_I011_AMZ_Transactions_Enricher
  * ----------------------------------
- * CAP facade over SP-API Finances listTransactions.
- * Query parameters mirror listTransactions exactly.
- * Each returned transaction is enriched with the order shipping address
- * resolved primarily via Reports (orders flat file), with optional
- * Orders v2026-01-01 getOrder fallback for IDs the report missed.
- *
- * EnrichedTransaction mirrors Finances Transaction fields and is @open so
- * any additional Amazon properties are not stripped from the response.
+ * CAP facade over SP-API Finances listTransactions, with optional S/4HANA
+ * missing-transaction catch-up (Sales Order / Credit Memo Request match).
+ * Shipping address enrichment uses Reports and/or Orders getOrder.
  */
 service AmazonTransactionsService @(
   path     : 'amazon-transactions',
@@ -137,6 +132,11 @@ service AmazonTransactionsService @(
   type TransactionStatusSummary {
     PostedAfter            : String;
     PostedBefore           : String;
+    /**
+     * Bucket status: DEFERRED (deferred group) or RELEASED (released group).
+     * Always set, including when the group has zero transactions.
+     */
+    transactionStatus      : String;
     ShipmentCount          : Integer;
     RefundCount            : Integer;
     unavailableAddresses   : Integer;
@@ -158,7 +158,8 @@ service AmazonTransactionsService @(
      */
     deferred               : TransactionStatusGroup;
     /**
-     * transactionStatus = RELEASED or DEFERRED_RELEASED (funds available).
+     * transactionStatus = RELEASED (funds available).
+     * DEFERRED_RELEASED rows are ignored.
      */
     released               : TransactionStatusGroup;
     /**
@@ -192,7 +193,37 @@ service AmazonTransactionsService @(
      * Optional IANA zone (e.g. America/New_York).
      * When omitted, timestamps stay in UTC format.
      */
-    timezone               : String
+    timezone               : String,
+    /**
+     * Shipping address strategy:
+     * report-then-orders (default) | report | orders
+     */
+    addressSource          : String
+  ) returns ListTransactionsResult;
+
+  /**
+   * Same parameters and response as listTransactionsWithShippingAddress.
+   * Compares Amazon Shipment / Refund rows to S/4HANA and returns
+   * only transactions that are not yet posted (for delayed Finances catch-up).
+   *
+   * Match rules:
+   *   Shipment — Customer Reference = OrderID-ShipmentID (Sales Order)
+   *   Refund   — PurchaseOrderByCustomer = REFUND_ID
+   *              OR (Material = SKU AND AssignmentReference = OrderID without hyphens)
+   *              (Amazon SKU: if >1 hyphen, strip last -<segment> before Material compare)
+   *
+   * Requires scope AmazonTransactions.S4Reconcile.Read (S/4 OData via destination).
+   */
+  @(requires: 'AmazonTransactions.S4Reconcile.Read')
+  function listMissingTransactionsWithShippingAddress(
+    postedAfter            : String,
+    postedBefore           : String,
+    marketplaceId          : String,
+    transactionStatus      : String,
+    relatedIdentifierName  : String,
+    relatedIdentifierValue : String,
+    timezone               : String,
+    addressSource          : String
   ) returns ListTransactionsResult;
 
 }

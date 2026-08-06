@@ -1,7 +1,10 @@
 'use strict';
 
 import cds from '@sap/cds';
-import { listTransactionsWithShippingAddress } from './lib/transaction-enricher.js';
+import {
+  listTransactionsWithShippingAddress,
+  listMissingTransactionsWithShippingAddress
+} from './lib/transaction-enricher.js';
 
 const LOG = cds.log('amazon-transactions');
 
@@ -11,89 +14,130 @@ const LOG = cds.log('amazon-transactions');
  */
 export default class AmazonTransactionsService extends cds.ApplicationService {
   async init() {
-    this.on('listTransactionsWithShippingAddress', async (req) => {
-      const memoryBefore = snapshotMemory();
-      let addressMetrics = null;
+    this.on('listTransactionsWithShippingAddress', (req) =>
+      handleList(req, 'listTransactionsWithShippingAddress', listTransactionsWithShippingAddress)
+    );
 
-      try {
-        const result = await listTransactionsWithShippingAddress(req.data || {}, {
-          onMetrics: (metrics) => {
-            addressMetrics = metrics;
-            LOG.info('address resolution', metrics);
-          }
-        });
-        const memoryAfter = snapshotMemory();
-
-        LOG.info('listTransactionsWithShippingAddress completed', {
-          deferredTotal: result.deferred?.summary?.total,
-          releasedTotal: result.released?.summary?.total,
-          deferredShipmentCount: result.deferred?.summary?.ShipmentCount,
-          deferredRefundCount: result.deferred?.summary?.RefundCount,
-          releasedShipmentCount: result.released?.summary?.ShipmentCount,
-          releasedRefundCount: result.released?.summary?.RefundCount,
-          deferredUnavailableAddresses: result.deferred?.summary?.unavailableAddresses,
-          deferredError: result.deferred?.summary?.Error,
-          releasedUnavailableAddresses: result.released?.summary?.unavailableAddresses,
-          releasedError: result.released?.summary?.Error,
-          processStart: result.processStart,
-          processEnd: result.processEnd,
-          processTime: result.processTime,
-          timezone: result.timezone,
-          addressSource: addressMetrics?.source,
-          addressReportUsed: addressMetrics?.reportUsed,
-          addressReportHits: addressMetrics?.reportHits,
-          addressOrdersCalls: addressMetrics?.ordersCalls,
-          memoryBefore,
-          memoryAfter,
-          memoryDelta: diffMemory(memoryBefore, memoryAfter)
-        });
-
-        return result;
-      } catch (error) {
-        const memoryAfter = snapshotMemory();
-        LOG.error('listTransactionsWithShippingAddress failed', {
-          code: error.code || 'UNEXPECTED_ERROR',
-          statusCode: error.statusCode || 500,
-          message: error.message,
-          addressMetrics,
-          memoryBefore,
-          memoryAfter,
-          memoryDelta: diffMemory(memoryBefore, memoryAfter)
-        });
-        return mapErrorToCds(req, error);
-      }
-    });
+    this.on('listMissingTransactionsWithShippingAddress', (req) =>
+      handleList(
+        req,
+        'listMissingTransactionsWithShippingAddress',
+        listMissingTransactionsWithShippingAddress
+      )
+    );
 
     return super.init();
   }
 }
 
-/** Process memory snapshot for diagnostics (MB, one decimal). */
-function snapshotMemory() {
-  const m = process.memoryUsage();
+async function handleList(req, operationName, runner) {
+  const params = req.data || {};
+  let addressMetrics = null;
+
+  try {
+    const result = await runner(params, {
+      onMetrics: (metrics) => {
+        addressMetrics = metrics;
+        LOG.info(`${operationName} metrics`, sanitizeMetricsForLog(metrics));
+      }
+    });
+
+    LOG.info(`${operationName} completed`, {
+      request: requestParamsForLog(params),
+      deferredTotal: result.deferred?.summary?.total,
+      releasedTotal: result.released?.summary?.total,
+      deferredShipmentCount: result.deferred?.summary?.ShipmentCount,
+      deferredRefundCount: result.deferred?.summary?.RefundCount,
+      releasedShipmentCount: result.released?.summary?.ShipmentCount,
+      releasedRefundCount: result.released?.summary?.RefundCount,
+      deferredUnavailableAddresses: result.deferred?.summary?.unavailableAddresses,
+      deferredError: result.deferred?.summary?.Error,
+      releasedUnavailableAddresses: result.released?.summary?.unavailableAddresses,
+      releasedError: result.released?.summary?.Error,
+      processStart: result.processStart,
+      processEnd: result.processEnd,
+      processTime: result.processTime,
+      timezone: result.timezone,
+      addressSource: addressMetrics?.source,
+      addressReportUsed: addressMetrics?.reportUsed,
+      addressReportHits: addressMetrics?.reportHits,
+      addressOrdersCalls: addressMetrics?.ordersCalls,
+      s4ShipmentRefs: addressMetrics?.s4ShipmentRefs,
+      s4RefundRefs: addressMetrics?.s4RefundRefs,
+      s4SalesOrders: addressMetrics?.s4SalesOrders,
+      s4CreditMemos: addressMetrics?.s4CreditMemos,
+      missingCount: addressMetrics?.missingCount
+    });
+
+    return result;
+  } catch (error) {
+    LOG.error(`${operationName} failed`, {
+      request: requestParamsForLog(params),
+      code: error.code || 'UNEXPECTED_ERROR',
+      statusCode: error.statusCode || 500,
+      message: sanitizeErrorMessageForLog(error),
+      addressMetrics: sanitizeMetricsForLog(addressMetrics)
+    });
+    return mapErrorToCds(req, error);
+  }
+}
+
+/** Drop order ID lists and other high-cardinality identifiers from logs. */
+export function sanitizeMetricsForLog(metrics) {
+  if (!metrics || typeof metrics !== 'object') {
+    return null;
+  }
+  const { orderIds, ...rest } = metrics;
   return {
-    rssMB: bytesToMb(m.rss),
-    heapUsedMB: bytesToMb(m.heapUsed),
-    heapTotalMB: bytesToMb(m.heapTotal),
-    externalMB: bytesToMb(m.external)
+    ...rest,
+    orderIdCount: Array.isArray(orderIds) ? orderIds.length : undefined
   };
 }
 
-function diffMemory(before, after) {
-  return {
-    rssMB: round1(after.rssMB - before.rssMB),
-    heapUsedMB: round1(after.heapUsedMB - before.heapUsedMB),
-    heapTotalMB: round1(after.heapTotalMB - before.heapTotalMB),
-    externalMB: round1(after.externalMB - before.externalMB)
-  };
+/** Avoid logging S/4 response bodies / verbose upstream text. */
+export function sanitizeErrorMessageForLog(error) {
+  const code = error?.code || 'UNEXPECTED_ERROR';
+  if (
+    code === 'S4_API_ERROR' ||
+    code === 'S4_DESTINATION_MISSING' ||
+    code === 'S4_TLS_CONFIG_ERROR' ||
+    code === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
+  ) {
+    return code;
+  }
+  const message = String(error?.message || '');
+  if (/certificate|TLS|SSL|S\/4HANA \$batch/i.test(message)) {
+    return code;
+  }
+  return message.slice(0, 200) || code;
 }
 
-function bytesToMb(bytes) {
-  return round1(bytes / (1024 * 1024));
-}
-
-function round1(n) {
-  return Math.round(n * 10) / 10;
+/** Request params for completion/error logs (omit undefined). */
+export function requestParamsForLog(params = {}) {
+  const {
+    postedAfter,
+    postedBefore,
+    marketplaceId,
+    transactionStatus,
+    relatedIdentifierName,
+    relatedIdentifierValue,
+    timezone,
+    addressSource
+  } = params;
+  return Object.fromEntries(
+    Object.entries({
+      postedAfter,
+      postedBefore,
+      marketplaceId,
+      transactionStatus,
+      relatedIdentifierName,
+      relatedIdentifierValue,
+      timezone,
+      addressSource
+    }).filter(([, v]) => v !== undefined && v !== null && v !== '')
+  );
 }
 
 function mapErrorToCds(req, error) {
@@ -111,6 +155,20 @@ function mapErrorToCds(req, error) {
   }
   if (status === 504 || code === 'REPORT_TIMEOUT') {
     return req.error(504, 'Amazon orders report was not ready in time. Retry later.', code);
+  }
+  if (code === 'S4_DESTINATION_MISSING' || code === 'S4_API_ERROR') {
+    return req.error(502, 'Upstream S/4HANA call failed.', code);
+  }
+  if (code === 'S4_TLS_CONFIG_ERROR') {
+    return req.error(502, 'Upstream S/4HANA TLS configuration is invalid.', code);
+  }
+  if (
+    code === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    /certificate|TLS|SSL/i.test(error.message || '')
+  ) {
+    return req.error(502, 'Upstream S/4HANA TLS certificate validation failed.', code);
   }
 
   return req.error(502, 'Upstream Amazon SP-API call failed.', code);

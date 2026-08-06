@@ -14,9 +14,33 @@ GET /odata/v4/amazon-transactions/listTransactionsWithShippingAddress(
   postedAfter='2026-07-29T16:00:00-07:00',
   postedBefore='2026-07-29T16:30:00-07:00',
   marketplaceId='ATVPDKIKX0DER',
+  timezone='America/Los_Angeles',
+  addressSource='report-then-orders'
+)
+```
+
+**Missing / delayed Finances catch-up** (same parameters and response shape). Returns only Shipment / Refund rows that are **not** yet in S/4HANA:
+
+```
+GET /odata/v4/amazon-transactions/listMissingTransactionsWithShippingAddress(
+  postedAfter='2026-07-27T00:00:00-07:00',
+  postedBefore='2026-07-30T00:00:00-07:00',
+  marketplaceId='ATVPDKIKX0DER',
   timezone='America/Los_Angeles'
 )
 ```
+
+| Amazon type | Match to S/4 |
+| --- | --- |
+| Shipment | Sales Order Customer Reference (`PurchaseOrderByCustomer`) = `{OrderID}-{ShipmentID}` |
+| Refund | Credit Memo Request: `PurchaseOrderByCustomer` = `REFUND_ID` **or** (`Material` matches SKU **and** `AssignmentReference` = `OrderID` without hyphens). Amazon SKU with >1 `-` drops last `-<segment>` before Material compare. |
+
+Requires BTP destination **`S425_ODATA`** (or `S4_DESTINATION`). S/4 OData is called with the **SAP Cloud SDK HTTP client** (Connectivity-aware) using OData V2 **`$batch`**. OnPremise destinations need Cloud Connector + the app’s Connectivity binding.
+
+| OData entity | Path (default) | Used for |
+| --- | --- | --- |
+| `A_SalesOrder` | `/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder` | Shipment match |
+| `A_CreditMemoRequest` | `/sap/opu/odata/sap/API_CREDIT_MEMO_REQUEST_SRV/A_CreditMemoRequest` | Refund match |
 
 Query parameters match SP-API `listTransactions`, plus optional `timezone` (IANA id).  
 When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
@@ -35,6 +59,7 @@ When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
     "summary": {
       "PostedAfter": "2026-07-29T16:00:00-07:00",
       "PostedBefore": "2026-07-29T16:30:00-07:00",
+      "transactionStatus": "DEFERRED",
       "ShipmentCount": 2,
       "RefundCount": 1,
       "unavailableAddresses": 0,
@@ -44,7 +69,16 @@ When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
   },
   "released": {
     "transactions": [],
-    "summary": { }
+    "summary": {
+      "PostedAfter": "2026-07-29T16:00:00-07:00",
+      "PostedBefore": "2026-07-29T16:30:00-07:00",
+      "transactionStatus": "RELEASED",
+      "ShipmentCount": 0,
+      "RefundCount": 0,
+      "unavailableAddresses": 0,
+      "Error": 0,
+      "total": 0
+    }
   },
   "timezone": "America/Los_Angeles",
   "processStart": "...",
@@ -56,7 +90,9 @@ When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
 | Group | `transactionStatus` |
 | --- | --- |
 | `deferred` | `DEFERRED` |
-| `released` | `RELEASED`, `DEFERRED_RELEASED` |
+| `released` | `RELEASED` |
+
+`DEFERRED_RELEASED` is ignored (not returned). Request `transactionStatus` accepts only `DEFERRED` or `RELEASED`.
 
 Per-transaction `shippingAddress.shippingAddressStatus`: `RESOLVED` \| `NOT_APPLICABLE` \| `UNAVAILABLE` \| `ERROR`.
 
@@ -74,7 +110,7 @@ Map orderId → { city, stateOrRegion, countryCode }
 missing IDs → getOrder (v2026-01-01, includedData=RECIPIENT)
 ```
 
-| `SP_API_ADDRESS_SOURCE` | Behaviour |
+| `addressSource` | Behaviour |
 | --- | --- |
 | `report-then-orders` (default) | Report first; `getOrder` for misses / report failure |
 | `report` | Report only; misses stay `UNAVAILABLE` |
@@ -105,6 +141,8 @@ Create HTTP destination **`Amazon_SP_API`** (or set `SP_API_DESTINATION`):
 
 Optional `TIMEZONE` (destination / env) applies only when the request omits `timezone`. A per-call `timezone` query parameter overrides it.
 
+Also create HTTP destination **`S425_ODATA`** to the S/4HANA host. Authentication: **Basic** (or OAuth2ClientCredentials if configured on the destination — Cloud SDK injects tokens). For **OnPremise** / Cloud Connector destinations set `ProxyType: OnPremise` (app binds **Connectivity**). For local TLS hostname mismatches only, `TrustAll=true` is allowed in development — **never** enable TrustAll on BTP production destinations; use a hostname covered by the server certificate. Optional `sap-client=100` as needed.
+
 ## Configuration (env / MTA / Destination)
 
 Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
@@ -117,12 +155,17 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 | `SP_API_FINANCES_TRANSACTIONS_PATH` | `/finances/2024-06-19/transactions` |
 | `SP_API_CREATE_REPORT_PATH` | `/reports/2021-06-30/reports` |
 | `SP_API_REPORT_DOCUMENT_PATH` | `/reports/2021-06-30/documents` |
+| `S4_DESTINATION` | `S425_ODATA` |
+| `S4_SALES_ORDER_PATH` | `/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder` |
+| `S4_CREDIT_MEMO_PATH` | `/sap/opu/odata/sap/API_CREDIT_MEMO_REQUEST_SRV/A_CreditMemoRequest` |
+| `S4_FILTER_BATCH_SIZE` | `50` (refs per GET part inside `$batch`) |
+| `S4_BATCH_MAX_REQUESTS` | `50` (GET parts per `$batch` POST) |
+| `S4_TIMEOUT_MS` | `120000` |
 
-### Address source & report tuning
+### Address report tuning
 
 | Key | Default |
 | --- | --- |
-| `SP_API_ADDRESS_SOURCE` | `report-then-orders` |
 | `SP_API_ORDERS_REPORT_TYPE` | `GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL` |
 | `SP_API_REPORT_POLL_INTERVAL_MS` | `5000` |
 | `SP_API_REPORT_POLL_TIMEOUT_MS` | `300000` |
@@ -146,10 +189,19 @@ Keep **`instances: 1`** in `mta.yaml`. Concurrent enrichments share one Orders t
 ## Local run
 
 1. Copy `.env.example` → `.env`.  
-2. Set the `destinations` JSON in `.env` (same shape as the BTP destination; Cloud SDK local lookup).  
+2. Set the `destinations` JSON in `.env` (same shape as BTP destinations; Cloud SDK local lookup).
+   Include both `Amazon_SP_API` and `S425_ODATA`.
 3. `npm install`  
 4. `npm run watch` → http://localhost:4004  
 5. Auth: mocked user `alice` / `alice` (role `AmazonTransactions.Read`).
+
+Example local `destinations` value (single line):
+
+```json
+[{"name":"Amazon_SP_API","url":"https://sellingpartnerapi-na.amazon.com","authentication":"BasicAuthentication","username":"amzn1.application-oa2-client.xxxxxxxx","password":"xxxxxxxx","REFRESH_TOKEN":"Atzr|xxxxxxxx","REGION":"NA"},{"name":"S425_ODATA","url":"https://your-s4-host.example.com:44300","authentication":"BasicAuthentication","username":"S4_API_USER","password":"S4_API_PASSWORD","TrustAll":"true","sap-client":"100"}]
+```
+
+For refund matching, Cloud SDK `$batch`-reads Credit Memo Requests at `S4_CREDIT_MEMO_PATH` (`A_CreditMemoRequest` + `$expand=to_Item`), filtering by `PurchaseOrderByCustomer` (`REFUND_ID`) **or** `AssignmentReference` (OrderID without hyphens).
 
 ```bash
 npm test
@@ -162,9 +214,13 @@ mbt build
 cf deploy mta_archives/OTC_I011_AMZ_Transactions_Enricher_1.0.0.mtar
 ```
 
-Ensure destination **`Amazon_SP_API`** exists in the subaccount. Assign role collection **AmazonTransactionsReaders** to callers (e.g. CPI OAuth client).
+Ensure destinations **`Amazon_SP_API`** and **`S425_ODATA`** exist in the subaccount. Assign role collections:
+- **AmazonTransactionsReaders** → `listTransactionsWithShippingAddress`
+- **AmazonTransactionsS4Reconcilers** → `listMissingTransactionsWithShippingAddress` (S/4 OData)
 
-For long windows, align CPI HTTP Receiver timeout with realistic `processTime` (report ~1–3+ min; each leftover `getOrder` is paced at ~0.5 rps). Stagger US/CA jobs so they do not overlap.
+Deploy binds **Destination**, **Connectivity** (for OnPremise S/4), **XSUAA**, and **Application Logging**. Health check: `GET /health` → `{ "status": "UP" }`.
+
+For long windows, align CPI HTTP Receiver timeout with realistic `processTime` (report up to `SP_API_REPORT_POLL_TIMEOUT_MS`, default 5 min; each leftover `getOrder` ~0.5 rps). Prefer windows under a few hours; stagger US/CA jobs so they do not overlap.
 
 ## Amazon prerequisites
 
@@ -178,6 +234,7 @@ RDT is **not** required for the `_GENERAL` report type or Orders v2026-01-01 (ro
 ## Security notes
 
 - Secrets only via BTP Destination (or local `destinations` JSON for hybrid)  
-- XSUAA scope `AmazonTransactions.Read` required in production  
+- XSUAA scopes: `AmazonTransactions.Read` and `AmazonTransactions.S4Reconcile.Read`  
 - Only city / stateOrRegion / countryCode are returned; street, name, phone, and postal code are dropped  
-- Shipping addresses are never written to application logs  
+- Shipping addresses and Amazon order ID lists are not written to application logs  
+- **Do not** set `TrustAll` / `S4_TRUST_ALL` on production destinations (blocked when `NODE_ENV=production` or on CF)

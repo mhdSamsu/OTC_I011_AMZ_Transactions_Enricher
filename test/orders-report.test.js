@@ -240,14 +240,14 @@ describe('AddressResolver', () => {
     });
     const resolver = new AddressResolver({
       ordersApi,
-      reportApi,
-      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
+      reportApi
     });
 
     const { addresses, metrics } = await resolver.resolve(ORDER_IDS, {
       marketplaceId: 'ATVPDKIKX0DER',
       postedAfter: '2026-07-29T23:00:00.000Z',
-      postedBefore: '2026-07-29T23:30:00.000Z'
+      postedBefore: '2026-07-29T23:30:00.000Z',
+      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
     });
 
     assert.equal(reportApi.calls, 1);
@@ -264,13 +264,13 @@ describe('AddressResolver', () => {
     });
     const resolver = new AddressResolver({
       ordersApi,
-      reportApi,
-      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
+      reportApi
     });
 
     const { addresses, metrics } = await resolver.resolve(ORDER_IDS, {
       marketplaceId: 'ATVPDKIKX0DER',
-      postedAfter: '2026-07-29T23:00:00.000Z'
+      postedAfter: '2026-07-29T23:00:00.000Z',
+      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
     });
 
     assert.deepEqual(ordersApi.requested, [[ORDER_IDS[1]]]);
@@ -284,13 +284,13 @@ describe('AddressResolver', () => {
     const reportApi = reportApiStub({}, { fail: true });
     const resolver = new AddressResolver({
       ordersApi,
-      reportApi,
-      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
+      reportApi
     });
 
     const { addresses, metrics } = await resolver.resolve(ORDER_IDS, {
       marketplaceId: 'ATVPDKIKX0DER',
-      postedAfter: '2026-07-29T23:00:00.000Z'
+      postedAfter: '2026-07-29T23:00:00.000Z',
+      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
     });
 
     assert.equal(metrics.reportFallback, true);
@@ -303,13 +303,13 @@ describe('AddressResolver', () => {
     const reportApi = reportApiStub({});
     const resolver = new AddressResolver({
       ordersApi,
-      reportApi,
-      source: ADDRESS_SOURCES.ORDERS
+      reportApi
     });
 
     const { metrics } = await resolver.resolve(ORDER_IDS, {
       marketplaceId: 'ATVPDKIKX0DER',
-      postedAfter: '2026-07-29T23:00:00.000Z'
+      postedAfter: '2026-07-29T23:00:00.000Z',
+      source: ADDRESS_SOURCES.ORDERS
     });
 
     assert.equal(reportApi.calls, 0);

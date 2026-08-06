@@ -48,11 +48,28 @@ export class LwaTokenManager {
       client_secret: this.#clientSecret
     });
 
-    const response = await fetch(this.#tokenUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body
-    });
+    const controller = new AbortController();
+    const timeoutMs = Number(process.env.SP_API_TIMEOUT_MS || 30000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    try {
+      response = await fetch(this.#tokenUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+        },
+        body,
+        signal: controller.signal
+      });
+    } catch (error) {
+      throw Object.assign(new Error('Failed to obtain LWA access token'), {
+        statusCode: 503,
+        code: 'LWA_TOKEN_ERROR',
+        cause: error
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!response.ok) {
       // Do not echo response body — may contain sensitive diagnostics

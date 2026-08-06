@@ -10,23 +10,96 @@ import { formatTimestamp } from './timezone.js';
 const ORDER_ID_NAME = 'ORDER_ID';
 const ALLOWED_TRANSACTION_TYPES = new Set(['SHIPMENT', 'REFUND']);
 
-export function extractAmazonOrderId(transaction) {
+/**
+ * Read a Finances relatedIdentifier by name (case-insensitive).
+ * @returns {string|null}
+ */
+export function extractRelatedIdentifier(transaction, name) {
+  const wanted = String(name || '').toUpperCase();
+  if (!wanted) {
+    return null;
+  }
   const identifiers = transaction?.relatedIdentifiers;
   if (!Array.isArray(identifiers)) {
     return null;
   }
 
-  const match = identifiers.find(
-    (item) =>
-      item?.relatedIdentifierName === ORDER_ID_NAME ||
-      item?.RelatedIdentifierName === ORDER_ID_NAME
-  );
+  for (const item of identifiers) {
+    const itemName = String(
+      item?.relatedIdentifierName || item?.RelatedIdentifierName || ''
+    ).toUpperCase();
+    if (itemName !== wanted) {
+      continue;
+    }
+    const value =
+      item?.relatedIdentifierValue ?? item?.RelatedIdentifierValue ?? null;
+    return value === undefined || value === null || value === ''
+      ? null
+      : String(value);
+  }
+  return null;
+}
 
-  return (
-    match?.relatedIdentifierValue ||
-    match?.RelatedIdentifierValue ||
-    null
-  );
+export function extractAmazonOrderId(transaction) {
+  return extractRelatedIdentifier(transaction, ORDER_ID_NAME);
+}
+
+/**
+ * Absolute currency amount from the transaction header.
+ * @returns {number|null}
+ */
+export function extractTotalAmount(transaction) {
+  const raw =
+    transaction?.totalAmount?.currencyAmount ??
+    transaction?.totalAmount?.CurrencyAmount ??
+    null;
+  if (raw === undefined || raw === null || raw === '') {
+    return null;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * SKUs from item / header ProductContext entries (and SKU related identifiers).
+ * @returns {string[]}
+ */
+export function extractTransactionSkus(transaction) {
+  const skus = [];
+
+  const pushSku = (value) => {
+    if (value === undefined || value === null || value === '') {
+      return;
+    }
+    skus.push(String(value).trim());
+  };
+
+  const collectFromContexts = (contexts) => {
+    if (!Array.isArray(contexts)) {
+      return;
+    }
+    for (const ctx of contexts) {
+      pushSku(ctx?.sku ?? ctx?.SKU);
+    }
+  };
+
+  collectFromContexts(transaction?.contexts);
+
+  for (const item of transaction?.items || []) {
+    collectFromContexts(item?.contexts);
+    for (const rel of item?.relatedIdentifiers || []) {
+      const name = String(
+        rel?.itemRelatedIdentifierName || rel?.ItemRelatedIdentifierName || ''
+      ).toUpperCase();
+      if (name === 'SKU' || name === 'SELLER_SKU') {
+        pushSku(
+          rel?.itemRelatedIdentifierValue ?? rel?.ItemRelatedIdentifierValue
+        );
+      }
+    }
+  }
+
+  return skus;
 }
 
 /**
@@ -39,14 +112,22 @@ export function isShipmentOrRefund(transaction) {
 
 /**
  * Currently deferred (funds not yet released).
- * RELEASED and DEFERRED_RELEASED are treated as released.
  */
 export function isDeferredTransaction(transaction) {
   return String(transaction?.transactionStatus || '').toUpperCase() === 'DEFERRED';
 }
 
+/** Amazon DEFERRED_RELEASED rows are ignored (not returned). */
+export function isDeferredReleasedTransaction(transaction) {
+  return (
+    String(transaction?.transactionStatus || '').toUpperCase() ===
+    'DEFERRED_RELEASED'
+  );
+}
+
 /**
  * Split enriched transactions into deferred vs released lists.
+ * DEFERRED_RELEASED is dropped.
  * @returns {{ deferred: object[], released: object[] }}
  */
 export function partitionByTransactionStatus(transactions) {
@@ -54,6 +135,9 @@ export function partitionByTransactionStatus(transactions) {
   const released = [];
 
   for (const tx of transactions || []) {
+    if (isDeferredReleasedTransaction(tx)) {
+      continue;
+    }
     if (isDeferredTransaction(tx)) {
       deferred.push(tx);
     } else {
@@ -67,7 +151,7 @@ export function partitionByTransactionStatus(transactions) {
 /**
  * Build deferred/released group payload with type and address stats.
  * @param {object[]} transactions
- * @param {{ postedAfter?: string, postedBefore?: string }} [period]
+ * @param {{ postedAfter?: string, postedBefore?: string, transactionStatus?: string }} [period]
  */
 export function summarizeTransactionGroup(transactions, period = {}) {
   const list = transactions || [];
@@ -97,6 +181,7 @@ export function summarizeTransactionGroup(transactions, period = {}) {
     summary: {
       PostedAfter: period.postedAfter ?? null,
       PostedBefore: period.postedBefore ?? null,
+      transactionStatus: period.transactionStatus ?? null,
       ShipmentCount,
       RefundCount,
       unavailableAddresses,

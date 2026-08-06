@@ -4,6 +4,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateListTransactionsParams } from '../srv/lib/validate-params.js';
 import {
+  sanitizeErrorMessageForLog,
+  sanitizeMetricsForLog
+} from '../srv/amazon-transactions-service.js';
+import {
   extractAmazonOrderId,
   enrichTransactions,
   isShipmentOrRefund,
@@ -61,6 +65,59 @@ describe('validateListTransactionsParams', () => {
           transactionStatus: 'DONE'
         }),
       /transactionStatus must be one of/
+    );
+  });
+
+  it('defaults addressSource to report-then-orders', () => {
+    const result = validateListTransactionsParams({
+      postedAfter: '2026-01-01T00:00:00Z'
+    });
+    assert.equal(result.addressSource, 'report-then-orders');
+  });
+
+  it('accepts addressSource=orders', () => {
+    const result = validateListTransactionsParams({
+      postedAfter: '2026-01-01T00:00:00Z',
+      addressSource: 'orders'
+    });
+    assert.equal(result.addressSource, 'orders');
+  });
+
+  it('rejects invalid addressSource', () => {
+    assert.throws(
+      () =>
+        validateListTransactionsParams({
+          postedAfter: '2026-01-01T00:00:00Z',
+          addressSource: 'csv'
+        }),
+      /addressSource must be one of/
+    );
+  });
+});
+
+describe('log sanitizers', () => {
+  it('replaces orderIds with orderIdCount', () => {
+    assert.deepEqual(
+      sanitizeMetricsForLog({
+        source: 'orders',
+        orderIds: ['111-2222222-3333333', '444-5555555-6666666'],
+        reportHits: 1
+      }),
+      {
+        source: 'orders',
+        reportHits: 1,
+        orderIdCount: 2
+      }
+    );
+  });
+
+  it('redacts S/4 error messages', () => {
+    assert.equal(
+      sanitizeErrorMessageForLog({
+        code: 'S4_API_ERROR',
+        message: 'S/4HANA $batch part failed HTTP 400: secret'
+      }),
+      'S4_API_ERROR'
     );
   });
 });
@@ -162,7 +219,7 @@ describe('partitionByTransactionStatus', () => {
     assert.equal(isDeferredTransaction({ transactionStatus: 'DEFERRED_RELEASED' }), false);
   });
 
-  it('splits DEFERRED from RELEASED and DEFERRED_RELEASED', () => {
+  it('splits DEFERRED from RELEASED and drops DEFERRED_RELEASED', () => {
     const { deferred, released } = partitionByTransactionStatus([
       { transactionId: 'd1', transactionStatus: 'DEFERRED' },
       { transactionId: 'r1', transactionStatus: 'RELEASED' },
@@ -176,7 +233,7 @@ describe('partitionByTransactionStatus', () => {
     );
     assert.deepEqual(
       released.map((t) => t.transactionId),
-      ['r1', 'r2', 'r3']
+      ['r1', 'r3']
     );
   });
 });
@@ -205,20 +262,31 @@ describe('summarizeTransactionGroup', () => {
     assert.equal(group.summary.total, 3);
     assert.equal(group.summary.PostedAfter, null);
     assert.equal(group.summary.PostedBefore, null);
+    assert.equal(group.summary.transactionStatus, null);
     assert.equal(group.transactions.length, 3);
   });
 
-  it('includes PostedAfter and PostedBefore in summary', () => {
+  it('includes PostedAfter, PostedBefore, and transactionStatus in summary', () => {
     const group = summarizeTransactionGroup(
       [{ transactionType: 'Shipment', shippingAddress: { shippingAddressStatus: 'RESOLVED' } }],
       {
         postedAfter: '2026-01-01T00:00:00Z',
-        postedBefore: '2026-01-31T23:59:59Z'
+        postedBefore: '2026-01-31T23:59:59Z',
+        transactionStatus: 'DEFERRED'
       }
     );
 
     assert.equal(group.summary.PostedAfter, '2026-01-01T00:00:00Z');
     assert.equal(group.summary.PostedBefore, '2026-01-31T23:59:59Z');
+    assert.equal(group.summary.transactionStatus, 'DEFERRED');
+  });
+
+  it('keeps transactionStatus on empty groups', () => {
+    const group = summarizeTransactionGroup([], {
+      transactionStatus: 'RELEASED'
+    });
+    assert.equal(group.summary.total, 0);
+    assert.equal(group.summary.transactionStatus, 'RELEASED');
   });
 });
 

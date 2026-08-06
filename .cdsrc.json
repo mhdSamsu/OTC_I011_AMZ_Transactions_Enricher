@@ -6,7 +6,10 @@
         "users": {
           "alice": {
             "password": "alice",
-            "roles": ["AmazonTransactions.Read"]
+            "roles": [
+              "AmazonTransactions.Read",
+              "AmazonTransactions.S4Reconcile.Read"
+            ]
           },
           "bob": {
             "password": "bob",

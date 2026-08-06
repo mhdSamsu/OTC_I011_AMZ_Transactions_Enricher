@@ -28,16 +28,18 @@ modules:
     requires:
       - name: OTC_I011_AMZ_Transactions_Enricher-auth
       - name: OTC_I011_AMZ_Transactions_Enricher-destination
+      - name: OTC_I011_AMZ_Transactions_Enricher-connectivity
+      - name: OTC_I011_AMZ_Transactions_Enricher-logging
     properties:
       SP_API_DESTINATION: Amazon_SP_API
       # Amazon SP-API resource paths (no host — host comes from Destination URL)
       SP_API_ORDERS_PATH: /orders/2026-01-01/orders
       SP_API_FINANCES_TRANSACTIONS_PATH: /finances/2024-06-19/transactions
-      # Shipping address source: report-then-orders | report | orders
-      SP_API_ADDRESS_SOURCE: report-then-orders
       SP_API_CREATE_REPORT_PATH: /reports/2021-06-30/reports
       SP_API_REPORT_DOCUMENT_PATH: /reports/2021-06-30/documents
       SP_API_REPORT_POLL_TIMEOUT_MS: 300000
+      # S/4HANA OData via destination S425_ODATA
+      S4_DESTINATION: S425_ODATA
 
 resources:
   - name: OTC_I011_AMZ_Transactions_Enricher-auth
@@ -59,4 +61,17 @@ resources:
     type: org.cloudfoundry.managed-service
     parameters:
       service: destination
+      service-plan: lite
+
+  # Required when S425_ODATA uses ProxyType OnPremise (Cloud Connector).
+  - name: OTC_I011_AMZ_Transactions_Enricher-connectivity
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: connectivity
+      service-plan: lite
+
+  - name: OTC_I011_AMZ_Transactions_Enricher-logging
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: application-logs
       service-plan: lite
