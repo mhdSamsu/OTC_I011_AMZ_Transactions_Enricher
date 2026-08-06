@@ -2,10 +2,16 @@
 
 /**
  * Read S/4HANA Credit Memo Requests via OData V2 $batch.
+ *
+ * Lookup filter:
+ *   PurchaseOrderByCustomer eq '{REFUND_ID}'
+ *   or AssignmentReference eq '{OrderID without hyphens}'
+ *
+ * Local match also requires Material overlap for the AssignmentReference path.
  */
 import { getS4Config } from './s4-config.js';
 import {
-  odataInFilter,
+  odataStringLiteral,
   s4BatchGet,
   unwrapODataResults
 } from './s4-http.js';
@@ -24,30 +30,42 @@ export class S4CreditMemoApi {
   }
 
   /**
-   * @param {string[]} customerReferences
-   * @returns {Promise<Array<{ customerReference: string, materials: string[] }>>}
+   * @param {{ refundIds?: string[], assignmentRefs?: string[] } | string[]} lookup
+   *        Object with REFUND_IDs + hyphenless OrderIDs, or legacy string[] of REFUND_IDs.
+   * @returns {Promise<Array<{
+   *   customerReference: string,
+   *   assignmentReference: string,
+   *   materials: string[]
+   * }>>}
    */
-  async findByCustomerReferences(customerReferences) {
-    const refs = uniqueNonEmpty(customerReferences);
-    if (refs.length === 0) {
+  async findByCustomerReferences(lookup) {
+    const { refundIds, assignmentRefs } = normalizeLookup(lookup);
+    if (refundIds.length === 0 && assignmentRefs.length === 0) {
       return [];
     }
 
     const config = this.#config || (await getS4Config());
-    const field = config.refundCustomerRefField || 'PurchaseOrderByCustomer';
+    const poField = config.refundCustomerRefField || 'PurchaseOrderByCustomer';
+    const assignmentField =
+      config.refundAssignmentRefField || 'AssignmentReference';
     const itemNav = config.refundItemNavigation || 'to_Item';
     const materialField = config.refundMaterialField || 'Material';
     const batchSize = Math.max(1, Number(config.filterBatchSize) || 50);
+
+    const filterParts = buildRefundFilterParts(
+      { refundIds, assignmentRefs },
+      poField,
+      assignmentField
+    );
     const queries = [];
 
-    for (let i = 0; i < refs.length; i += batchSize) {
-      const chunk = refs.slice(i, i + batchSize);
-      // OData V2: nested Material must be in $select when $expand is used with $select.
+    for (let i = 0; i < filterParts.length; i += batchSize) {
+      const chunk = filterParts.slice(i, i + batchSize);
       queries.push({
         $format: 'json',
-        $select: `${field},${itemNav}/${materialField}`,
+        $select: `${poField},${assignmentField},${itemNav}/${materialField}`,
         $expand: `${itemNav}`,
-        $filter: odataInFilter(field, chunk)
+        $filter: chunk.join(' or ')
       });
     }
 
@@ -63,7 +81,8 @@ export class S4CreditMemoApi {
       return bodies.flatMap((data) =>
         unwrapODataResults(data).map((row) =>
           mapCreditMemo(row, {
-            refundCustomerRefField: field,
+            refundCustomerRefField: poField,
+            refundAssignmentRefField: assignmentField,
             refundItemNavigation: itemNav,
             refundMaterialField: materialField
           })
@@ -75,8 +94,43 @@ export class S4CreditMemoApi {
   }
 }
 
+/**
+ * @param {{ refundIds?: string[], assignmentRefs?: string[] }} keys
+ * @param {string} poField
+ * @param {string} assignmentField
+ * @returns {string[]}
+ */
+export function buildRefundFilterParts(keys, poField, assignmentField) {
+  const parts = [];
+  for (const refundId of uniqueNonEmpty(keys?.refundIds)) {
+    parts.push(`${poField} eq ${odataStringLiteral(refundId)}`);
+  }
+  for (const assignment of uniqueNonEmpty(keys?.assignmentRefs)) {
+    parts.push(`${assignmentField} eq ${odataStringLiteral(assignment)}`);
+  }
+  return parts;
+}
+
+/**
+ * PurchaseOrderByCustomer eq '{REFUND_ID}' or AssignmentReference eq '{OrderID no hyphens}'
+ */
+export function buildRefundLookupFilter(keys, poField, assignmentField) {
+  return buildRefundFilterParts(keys, poField, assignmentField).join(' or ');
+}
+
+function normalizeLookup(lookup) {
+  if (Array.isArray(lookup)) {
+    return { refundIds: uniqueNonEmpty(lookup), assignmentRefs: [] };
+  }
+  return {
+    refundIds: uniqueNonEmpty(lookup?.refundIds),
+    assignmentRefs: uniqueNonEmpty(lookup?.assignmentRefs)
+  };
+}
+
 function mapCreditMemo(row, config) {
   const customerReference = row?.[config.refundCustomerRefField] ?? null;
+  const assignmentReference = row?.[config.refundAssignmentRefField] ?? null;
   const items = unwrapNavigation(row?.[config.refundItemNavigation]);
   const materials = items
     .map((item) => item?.[config.refundMaterialField])
@@ -88,6 +142,10 @@ function mapCreditMemo(row, config) {
       customerReference === undefined || customerReference === null
         ? ''
         : String(customerReference),
+    assignmentReference:
+      assignmentReference === undefined || assignmentReference === null
+        ? ''
+        : String(assignmentReference),
     materials
   };
 }

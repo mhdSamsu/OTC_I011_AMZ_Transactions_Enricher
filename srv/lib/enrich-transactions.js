@@ -112,14 +112,22 @@ export function isShipmentOrRefund(transaction) {
 
 /**
  * Currently deferred (funds not yet released).
- * RELEASED and DEFERRED_RELEASED are treated as released.
  */
 export function isDeferredTransaction(transaction) {
   return String(transaction?.transactionStatus || '').toUpperCase() === 'DEFERRED';
 }
 
+/** Amazon DEFERRED_RELEASED rows are ignored (not returned). */
+export function isDeferredReleasedTransaction(transaction) {
+  return (
+    String(transaction?.transactionStatus || '').toUpperCase() ===
+    'DEFERRED_RELEASED'
+  );
+}
+
 /**
  * Split enriched transactions into deferred vs released lists.
+ * DEFERRED_RELEASED is dropped.
  * @returns {{ deferred: object[], released: object[] }}
  */
 export function partitionByTransactionStatus(transactions) {
@@ -127,6 +135,9 @@ export function partitionByTransactionStatus(transactions) {
   const released = [];
 
   for (const tx of transactions || []) {
+    if (isDeferredReleasedTransaction(tx)) {
+      continue;
+    }
     if (isDeferredTransaction(tx)) {
       deferred.push(tx);
     } else {
@@ -140,7 +151,7 @@ export function partitionByTransactionStatus(transactions) {
 /**
  * Build deferred/released group payload with type and address stats.
  * @param {object[]} transactions
- * @param {{ postedAfter?: string, postedBefore?: string }} [period]
+ * @param {{ postedAfter?: string, postedBefore?: string, transactionStatus?: string }} [period]
  */
 export function summarizeTransactionGroup(transactions, period = {}) {
   const list = transactions || [];
@@ -170,6 +181,7 @@ export function summarizeTransactionGroup(transactions, period = {}) {
     summary: {
       PostedAfter: period.postedAfter ?? null,
       PostedBefore: period.postedBefore ?? null,
+      transactionStatus: period.transactionStatus ?? null,
       ShipmentCount,
       RefundCount,
       unavailableAddresses,

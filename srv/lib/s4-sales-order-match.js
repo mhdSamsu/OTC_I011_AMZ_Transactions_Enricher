@@ -5,6 +5,10 @@
  *
  * Shipment source: Sales Order
  * Refund source:   Credit Memo Request
+ *
+ * Refund is posted when either:
+ *   PurchaseOrderByCustomer = REFUND_ID
+ *   OR (Material matches SKU AND AssignmentReference = OrderID without hyphens)
  */
 
 import {
@@ -50,11 +54,12 @@ export function collectShipmentCustomerReferences(transactions) {
 }
 
 /**
- * Refund references for Credit Memo Request lookup.
- * @returns {string[]}
+ * Refund lookup keys for Credit Memo Request $filter.
+ * @returns {{ refundIds: string[], assignmentRefs: string[] }}
  */
-export function collectRefundCustomerReferences(transactions) {
-  const refs = new Set();
+export function collectRefundLookupKeys(transactions) {
+  const refundIds = new Set();
+  const assignmentRefs = new Set();
   for (const tx of transactions || []) {
     if (!isShipmentOrRefund(tx)) {
       continue;
@@ -63,18 +68,43 @@ export function collectRefundCustomerReferences(transactions) {
     if (type !== 'REFUND') {
       continue;
     }
+    const refundId = extractRelatedIdentifier(tx, 'REFUND_ID');
+    if (refundId) {
+      refundIds.add(refundId);
+    }
     const orderId = extractAmazonOrderId(tx);
-    if (orderId) {
-      refs.add(orderId);
+    const assignment = normalizeOrderIdForAssignment(orderId);
+    if (assignment) {
+      assignmentRefs.add(assignment);
     }
   }
-  return [...refs];
+  return {
+    refundIds: [...refundIds],
+    assignmentRefs: [...assignmentRefs]
+  };
+}
+
+/**
+ * @returns {string[]} REFUND_ID values (for metrics / tests). Prefer collectRefundLookupKeys.
+ */
+export function collectRefundCustomerReferences(transactions) {
+  return collectRefundLookupKeys(transactions).refundIds;
+}
+
+/**
+ * OrderID with hyphens removed (AssignmentReference form).
+ * e.g. `112-2766703-1949010` → `11227667031949010`
+ * @param {unknown} orderId
+ * @returns {string}
+ */
+export function normalizeOrderIdForAssignment(orderId) {
+  return String(orderId ?? '').replace(/-/g, '').trim();
 }
 
 /**
  * @param {object} transaction — Amazon Finances transaction
  * @param {Array<{ customerReference: string }>} salesOrders
- * @param {Array<{ customerReference: string, materials: string[] }>} creditMemos
+ * @param {Array<{ customerReference?: string, assignmentReference?: string, materials?: string[] }>} creditMemos
  * @returns {boolean}
  */
 export function isTransactionPostedInS4(
@@ -97,19 +127,37 @@ export function isTransactionPostedInS4(
   }
 
   if (type === 'REFUND') {
+    const refundId = extractRelatedIdentifier(transaction, 'REFUND_ID');
     const orderId = extractAmazonOrderId(transaction);
-    if (!orderId) {
-      return false;
-    }
+    const assignmentKey = normalizeOrderIdForAssignment(orderId);
     const skus = extractTransactionSkus(transaction).map(
       normalizeAmzSkuForMaterialMatch
     );
+    const skuSet = new Set(
+      skus.map((s) => s.toUpperCase()).filter(Boolean)
+    );
 
-    return refundRows.some((so) => {
-      if (normalizeRef(so.customerReference) !== normalizeRef(orderId)) {
-        return false;
+    if (!refundId && !assignmentKey) {
+      return false;
+    }
+
+    return refundRows.some((cm) => {
+      // PurchaseOrderByCustomer eq REFUND_ID
+      if (
+        refundId &&
+        normalizeRef(cm.customerReference) === normalizeRef(refundId)
+      ) {
+        return true;
       }
-      return multisetsEqual(skus, so.materials || []);
+      // Material eq SKU and AssignmentReference eq OrderID-without-hyphens
+      if (
+        assignmentKey &&
+        normalizeRef(cm.assignmentReference) === assignmentKey &&
+        materialsOverlap(skuSet, cm.materials || [])
+      ) {
+        return true;
+      }
+      return false;
     });
   }
 
@@ -157,29 +205,16 @@ export function normalizeAmzSkuForMaterialMatch(amzSku) {
   return sku;
 }
 
-/** Case-insensitive multiset equality (counts must match). */
-function multisetsEqual(left, right) {
-  const a = countMap(left);
-  const b = countMap(right);
-  if (a.size !== b.size) {
+/** True when any Amazon SKU appears in the credit-memo Material list. */
+function materialsOverlap(skuSet, materials) {
+  if (!skuSet || skuSet.size === 0) {
     return false;
   }
-  for (const [key, count] of a) {
-    if (b.get(key) !== count) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function countMap(values) {
-  const map = new Map();
-  for (const raw of values || []) {
+  for (const raw of materials || []) {
     const key = String(raw ?? '').trim().toUpperCase();
-    if (!key) {
-      continue;
+    if (key && skuSet.has(key)) {
+      return true;
     }
-    map.set(key, (map.get(key) || 0) + 1);
   }
-  return map;
+  return false;
 }

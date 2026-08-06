@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * S/4HANA OData via axios + BTP Destination.
- * Reads use OData V2 $batch (multipart GET parts) with CSRF.
+ * S/4HANA OData via BTP Destination + SAP Cloud SDK HTTP client.
+ * Uses OData V2 $batch (multipart GET parts) with CSRF.
+ * OnPremise destinations require a bound Connectivity service (Cloud Connector).
  */
-import https from 'node:https';
-import axios from 'axios';
 import { getDestination } from '@sap-cloud-sdk/connectivity';
+import { executeHttpRequest } from '@sap-cloud-sdk/http-client';
 
 /**
  * Run multiple OData GETs in one or more $batch POSTs.
@@ -33,19 +33,16 @@ export async function s4BatchGet(opts) {
     return [];
   }
 
-  const conn = await resolveConnection(destinationName);
+  const destination = await resolveDestination(destinationName);
   const { serviceRootPath, entityName } = splitEntityPath(path);
-  const batchUrl = `${conn.baseUrl}${serviceRootPath}/$batch`;
-  const serviceRootUrl = `${conn.baseUrl}${serviceRootPath}`;
   const maxParts = Math.max(1, Number(maxRequestsPerBatch) || 50);
 
   const results = [];
   for (let i = 0; i < queries.length; i += maxParts) {
     const slice = queries.slice(i, i + maxParts);
     const parts = await postBatch({
-      conn,
-      batchUrl,
-      serviceRootUrl,
+      destination,
+      serviceRootPath,
       entityName,
       queries: slice,
       timeoutMs
@@ -97,7 +94,7 @@ export function buildODataBatchBody(boundary, relativeGetUrls) {
 
 /**
  * Parse OData V2 multipart $batch response into JSON bodies.
- * Throws if any part has a non-2xx status.
+ * Throws if any part has a non-2xx status (message has no response body).
  * @param {string} contentType
  * @param {string} body
  * @returns {unknown[]}
@@ -105,10 +102,13 @@ export function buildODataBatchBody(boundary, relativeGetUrls) {
 export function parseODataBatchResponse(contentType, body) {
   const boundary = extractBoundary(contentType);
   if (!boundary) {
-    throw Object.assign(new Error('S/4HANA $batch response missing multipart boundary'), {
-      code: 'S4_API_ERROR',
-      statusCode: 502
-    });
+    throw Object.assign(
+      new Error('S/4HANA $batch response missing multipart boundary'),
+      {
+        code: 'S4_API_ERROR',
+        statusCode: 502
+      }
+    );
   }
 
   const text = typeof body === 'string' ? body : String(body ?? '');
@@ -137,21 +137,15 @@ export function parseODataBatchResponse(contentType, body) {
       continue;
     }
     const headerBlock = httpPart.slice(0, splitAt);
-    let payload = httpPart.slice(
-      splitAt + (headerEnd >= 0 ? 4 : 2)
-    );
-    // Trailing boundary noise / whitespace
+    let payload = httpPart.slice(splitAt + (headerEnd >= 0 ? 4 : 2));
     payload = payload.replace(/\r?\n--$/, '').trim();
 
     const statusMatch = headerBlock.match(/HTTP\/[\d.]+\s+(\d{3})/);
     const status = statusMatch ? Number(statusMatch[1]) : 0;
     if (status < 200 || status >= 300) {
-      const err = new Error(
-        `S/4HANA $batch part failed HTTP ${status}: ${payload.slice(0, 200)}`
-      );
+      const err = new Error(`S/4HANA $batch part failed HTTP ${status}`);
       err.code = 'S4_API_ERROR';
       err.statusCode = status >= 400 && status < 600 ? status : 502;
-      err.details = payload;
       throw err;
     }
 
@@ -162,9 +156,7 @@ export function parseODataBatchResponse(contentType, body) {
     try {
       results.push(JSON.parse(payload));
     } catch {
-      const err = new Error(
-        `S/4HANA $batch part returned non-JSON: ${payload.slice(0, 200)}`
-      );
+      const err = new Error('S/4HANA $batch part returned non-JSON');
       err.code = 'S4_API_ERROR';
       err.statusCode = 502;
       throw err;
@@ -244,106 +236,141 @@ export function splitEntityPath(path) {
   };
 }
 
+/** @internal exported for tests */
+export function isProductionRuntime() {
+  return (
+    Boolean(process.env.VCAP_APPLICATION) ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
+/** @internal exported for tests */
+export function assertTrustAllAllowed(destination) {
+  if (!isProductionRuntime()) {
+    return;
+  }
+  if (isTrustAllEnabled(destination)) {
+    const err = new Error(
+      'S/4HANA TrustAll / S4_TRUST_ALL is not allowed in production. ' +
+        'Use a destination URL whose hostname matches the TLS certificate.'
+    );
+    err.code = 'S4_TLS_CONFIG_ERROR';
+    err.statusCode = 502;
+    throw err;
+  }
+}
+
 async function postBatch({
-  conn,
-  batchUrl,
-  serviceRootUrl,
+  destination,
+  serviceRootPath,
   entityName,
   queries,
   timeoutMs
 }) {
-  const csrf = await fetchCsrfToken(conn, serviceRootUrl, timeoutMs);
+  const csrf = await fetchCsrfToken(destination, serviceRootPath, timeoutMs);
   const boundary = `batch_${Date.now()}_${Math.random().toString(16).slice(2)}`;
   const relativeUrls = queries.map((query) => {
     const qs = serializeODataQuery(query);
     return qs ? `${entityName}?${qs}` : entityName;
   });
   const body = buildODataBatchBody(boundary, relativeUrls);
+  const sapClient = resolveSapClient(destination);
 
   try {
-    const response = await axios.post(batchUrl, body, {
-      headers: {
-        Accept: 'multipart/mixed',
-        'Content-Type': `multipart/mixed;boundary=${boundary}`,
-        ...(conn.sapClient ? { 'sap-client': String(conn.sapClient) } : {}),
-        ...(csrf.token ? { 'x-csrf-token': csrf.token } : {}),
-        ...(csrf.cookie ? { Cookie: csrf.cookie } : {})
+    const response = await executeHttpRequest(
+      destination,
+      {
+        method: 'POST',
+        url: `${serviceRootPath}/$batch`,
+        data: body,
+        headers: {
+          Accept: 'multipart/mixed',
+          'Content-Type': `multipart/mixed;boundary=${boundary}`,
+          ...(sapClient ? { 'sap-client': String(sapClient) } : {}),
+          ...(csrf.token ? { 'x-csrf-token': csrf.token } : {}),
+          ...(csrf.cookie ? { Cookie: csrf.cookie } : {})
+        },
+        timeout: timeoutMs,
+        params: sapClient ? { 'sap-client': String(sapClient) } : undefined
       },
-      auth: conn.auth,
-      timeout: timeoutMs,
-      httpsAgent: conn.httpsAgent,
-      responseType: 'text',
-      validateStatus: () => true,
-      params: conn.sapClient ? { 'sap-client': String(conn.sapClient) } : undefined
-    });
+      { fetchCsrfToken: false }
+    );
 
-    if (response.status < 200 || response.status >= 300) {
-      const err = new Error(
-        `S/4HANA $batch HTTP ${response.status}: ${summarizeBody(response.data)}`
-      );
+    const status = response.status;
+    if (status < 200 || status >= 300) {
+      const err = new Error(`S/4HANA $batch HTTP ${status}`);
       err.code = 'S4_API_ERROR';
-      err.statusCode =
-        response.status >= 400 && response.status < 600 ? response.status : 502;
-      err.details = response.data;
+      err.statusCode = status >= 400 && status < 600 ? status : 502;
       throw err;
     }
 
     const contentType =
-      response.headers['content-type'] ||
-      response.headers['Content-Type'] ||
+      headerValue(response.headers, 'content-type') ||
+      headerValue(response.headers, 'Content-Type') ||
       '';
-    return parseODataBatchResponse(contentType, response.data);
+    const data =
+      typeof response.data === 'string'
+        ? response.data
+        : response.data == null
+          ? ''
+          : String(response.data);
+    return parseODataBatchResponse(contentType, data);
   } catch (error) {
     rethrowS4Error(error);
   }
 }
 
-async function fetchCsrfToken(conn, serviceRootUrl, timeoutMs) {
+async function fetchCsrfToken(destination, serviceRootPath, timeoutMs) {
+  const sapClient = resolveSapClient(destination);
   const headers = {
     'x-csrf-token': 'Fetch',
     Accept: 'application/json',
-    ...(conn.sapClient ? { 'sap-client': String(conn.sapClient) } : {})
+    ...(sapClient ? { 'sap-client': String(sapClient) } : {})
   };
+  const params = sapClient ? { 'sap-client': String(sapClient) } : undefined;
 
-  const tryUrl = async (url, method) => {
-    const response = await axios.request({
-      url,
-      method,
-      headers,
-      auth: conn.auth,
-      timeout: timeoutMs,
-      httpsAgent: conn.httpsAgent,
-      validateStatus: () => true,
-      params: conn.sapClient ? { 'sap-client': String(conn.sapClient) } : undefined
-    });
+  const tryRequest = async (url, method) => {
+    const response = await executeHttpRequest(
+      destination,
+      {
+        method,
+        url,
+        headers,
+        timeout: timeoutMs,
+        params
+      },
+      { fetchCsrfToken: false }
+    );
     const token =
-      response.headers['x-csrf-token'] || response.headers['X-CSRF-Token'];
-    const setCookie = response.headers['set-cookie'];
+      headerValue(response.headers, 'x-csrf-token') ||
+      headerValue(response.headers, 'X-CSRF-Token');
+    const setCookie = response.headers?.['set-cookie'];
     const cookie = Array.isArray(setCookie)
       ? setCookie.map((c) => String(c).split(';')[0]).join('; ')
       : setCookie
         ? String(setCookie).split(';')[0]
         : undefined;
     return {
-      token: token && String(token).toLowerCase() !== 'required' ? String(token) : null,
+      token:
+        token && String(token).toLowerCase() !== 'required'
+          ? String(token)
+          : null,
       cookie
     };
   };
 
   try {
-    let csrf = await tryUrl(`${serviceRootUrl}/`, 'head');
+    let csrf = await tryRequest(`${serviceRootPath}/`, 'head');
     if (!csrf.token) {
-      csrf = await tryUrl(serviceRootUrl, 'get');
+      csrf = await tryRequest(serviceRootPath, 'get');
     }
     return csrf;
-  } catch (error) {
-    // Some landscapes accept $batch without CSRF for trusted basic auth;
-    // continue and let the POST fail clearly if the token was required.
-    return { token: null, cookie: undefined, cause: error };
+  } catch {
+    return { token: null, cookie: undefined };
   }
 }
 
-async function resolveConnection(destinationName) {
+async function resolveDestination(destinationName) {
   const destination = await getDestination({ destinationName });
   if (!destination) {
     const err = new Error(
@@ -363,28 +390,37 @@ async function resolveConnection(destinationName) {
     throw err;
   }
 
-  const props = destination.originalProperties || {};
-  const trustAll =
+  assertTrustAllAllowed(destination);
+  return destination;
+}
+
+function isTrustAllEnabled(destination) {
+  const props = destination?.originalProperties || {};
+  return (
     isTrue(props.TrustAll) ||
     isTrue(props.trustAll) ||
     isTrue(process.env.S4_TRUST_ALL) ||
-    destination.isTrustingAllCertificates === true;
+    destination?.isTrustingAllCertificates === true
+  );
+}
 
-  const sapClient =
+function resolveSapClient(destination) {
+  const props = destination?.originalProperties || {};
+  return (
     firstNonEmpty(
       props['sap-client'],
       props.sapClient,
       process.env.S4_SAP_CLIENT
-    ) || undefined;
+    ) || undefined
+  );
+}
 
-  return {
-    baseUrl,
-    sapClient,
-    auth: basicAuth(destination, props),
-    httpsAgent: trustAll
-      ? new https.Agent({ rejectUnauthorized: false })
-      : undefined
-  };
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  if (typeof headers.get === 'function') {
+    return headers.get(name) || headers.get(name.toLowerCase());
+  }
+  return headers[name] || headers[name.toLowerCase()];
 }
 
 function extractBoundary(contentType) {
@@ -396,41 +432,24 @@ function rethrowS4Error(error) {
   if (
     error.code === 'S4_API_ERROR' ||
     error.code === 'S4_DESTINATION_MISSING' ||
+    error.code === 'S4_TLS_CONFIG_ERROR' ||
     error.code === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
     error.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
     error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
   ) {
     throw error;
   }
-  const err = new Error(
-    `S/4HANA request failed: ${error.message || 'unknown error'}`
-  );
+  const causeCode = error.cause?.code || error.code;
+  const err = new Error('S/4HANA request failed');
   err.code =
-    error.code === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
-    error.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
-    error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
-      ? error.code
+    causeCode === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
+    causeCode === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    causeCode === 'DEPTH_ZERO_SELF_SIGNED_CERT'
+      ? causeCode
       : 'S4_API_ERROR';
   err.statusCode = 502;
   err.cause = error;
   throw err;
-}
-
-function basicAuth(destination, props) {
-  const username = firstNonEmpty(
-    destination.username,
-    props.User,
-    props.username
-  );
-  const password = firstNonEmpty(
-    destination.password,
-    props.Password,
-    props.password
-  );
-  if (!username || password === undefined || password === null) {
-    return undefined;
-  }
-  return { username: String(username), password: String(password) };
 }
 
 function normalizePath(path) {
@@ -449,14 +468,4 @@ function firstNonEmpty(...values) {
     }
   }
   return undefined;
-}
-
-function summarizeBody(data) {
-  if (data == null) return 'empty body';
-  if (typeof data === 'string') return data.slice(0, 200);
-  try {
-    return JSON.stringify(data).slice(0, 200);
-  } catch {
-    return 'non-json body';
-  }
 }

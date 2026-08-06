@@ -13,6 +13,9 @@ import { createXmlAcceptMiddleware } from './lib/xml-accept-middleware.js';
 loadLocalEnvFile();
 
 cds.on('bootstrap', (app) => {
+  app.get('/health', (_req, res) => {
+    res.status(200).json({ status: 'UP' });
+  });
   // Honor Accept: application/xml (and $format=xml) by converting JSON payloads.
   app.use(createXmlAcceptMiddleware());
 });

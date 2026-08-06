@@ -6,7 +6,7 @@
  */
 import { getDestination } from '@sap-cloud-sdk/connectivity';
 
-const DEFAULT_DESTINATION = 'S4HANA_SALES';
+const DEFAULT_DESTINATION = 'S425_ODATA';
 const DEFAULT_SALES_ORDER_PATH =
   '/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder';
 const DEFAULT_CREDIT_MEMO_PATH =
@@ -21,6 +21,7 @@ let cached;
  *   creditMemoPath: string,
  *   shipmentCustomerRefField: string,
  *   refundCustomerRefField: string,
+ *   refundAssignmentRefField: string,
  *   refundItemNavigation: string,
  *   refundMaterialField: string,
  *   filterBatchSize: number,
@@ -68,6 +69,10 @@ async function loadS4Config() {
     refundCustomerRefField: cfg(
       'S4_REFUND_CUSTOMER_REF_FIELD',
       cfg('S4_CUSTOMER_REF_FIELD', 'PurchaseOrderByCustomer')
+    ),
+    refundAssignmentRefField: cfg(
+      'S4_REFUND_ASSIGNMENT_REF_FIELD',
+      'AssignmentReference'
     ),
     refundItemNavigation: cfg(
       'S4_REFUND_ITEM_NAV',

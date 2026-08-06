@@ -5,18 +5,24 @@ import assert from 'node:assert/strict';
 import {
   buildShipmentCustomerReference,
   collectRefundCustomerReferences,
+  collectRefundLookupKeys,
   collectShipmentCustomerReferences,
   filterMissingTransactions,
   isTransactionPostedInS4,
-  normalizeAmzSkuForMaterialMatch
+  normalizeAmzSkuForMaterialMatch,
+  normalizeOrderIdForAssignment
 } from '../srv/lib/s4-sales-order-match.js';
 import {
   buildODataBatchBody,
   parseODataBatchResponse,
-  splitEntityPath
+  splitEntityPath,
+  assertTrustAllAllowed
 } from '../srv/lib/s4-http.js';
 import { S4SalesOrderApi } from '../srv/lib/s4-sales-order-api.js';
-import { S4CreditMemoApi } from '../srv/lib/s4-credit-memo-api.js';
+import {
+  buildRefundLookupFilter,
+  S4CreditMemoApi
+} from '../srv/lib/s4-credit-memo-api.js';
 import {
   extractRelatedIdentifier,
   extractTransactionSkus,
@@ -41,7 +47,8 @@ function refundTx(overrides = {}) {
     transactionType: 'Refund',
     transactionId: 'ref-1',
     relatedIdentifiers: [
-      { relatedIdentifierName: 'ORDER_ID', relatedIdentifierValue: '111-2222222-3333333' }
+      { relatedIdentifierName: 'ORDER_ID', relatedIdentifierValue: '111-2222222-3333333' },
+      { relatedIdentifierName: 'REFUND_ID', relatedIdentifierValue: 'amzn1.refund.abc123' }
     ],
     totalAmount: { currencyCode: 'USD', currencyAmount: -25.5 },
     items: [
@@ -102,6 +109,29 @@ describe('OData $batch helpers', () => {
     assert.equal(parts.length, 1);
     assert.equal(parts[0].d.results[0].SalesOrder, '1');
   });
+
+  it('fails batch parts without echoing response body', () => {
+    const boundary = 'batch_err';
+    const body = [
+      `--${boundary}`,
+      'Content-Type: application/http',
+      '',
+      'HTTP/1.1 400 Bad Request',
+      'Content-Type: application/json',
+      '',
+      '{"error":{"message":"secret customer ref"}}',
+      `--${boundary}--`,
+      ''
+    ].join('\r\n');
+
+    assert.throws(
+      () =>
+        parseODataBatchResponse(`multipart/mixed; boundary=${boundary}`, body),
+      (err) =>
+        err.code === 'S4_API_ERROR' &&
+        !String(err.message).includes('secret customer ref')
+    );
+  });
 });
 
 describe('extract helpers for S/4 matching', () => {
@@ -149,42 +179,67 @@ describe('isTransactionPostedInS4', () => {
     );
   });
 
-  it('matches refund by order id and SKU multiset', () => {
+  it('matches refund by PurchaseOrderByCustomer = REFUND_ID', () => {
     const creditMemos = [
       {
-        customerReference: '111-2222222-3333333',
-        materials: ['sku-b', 'SKU-A']
+        customerReference: 'amzn1.refund.abc123',
+        assignmentReference: '',
+        materials: []
       }
     ];
     assert.equal(isTransactionPostedInS4(refundTx(), [], creditMemos), true);
   });
 
-  it('matches refund even when amounts differ', () => {
-    // Amount is ignored; OrderID + SKU multiset is enough.
+  it('does not match refund PO path on OrderID', () => {
     const creditMemos = [
       {
         customerReference: '111-2222222-3333333',
-        materials: ['SKU-A', 'SKU-B']
-      }
-    ];
-    assert.equal(isTransactionPostedInS4(refundTx(), [], creditMemos), true);
-  });
-
-  it('rejects refund when materials differ', () => {
-    const creditMemos = [
-      {
-        customerReference: '111-2222222-3333333',
-        materials: ['SKU-A']
+        assignmentReference: '',
+        materials: []
       }
     ];
     assert.equal(isTransactionPostedInS4(refundTx(), [], creditMemos), false);
   });
 
-  it('strips trailing Amazon SKU segment when more than one hyphen', () => {
+  it('matches refund by AssignmentReference + Material', () => {
     const creditMemos = [
       {
-        customerReference: '111-2222222-3333333',
+        customerReference: '',
+        assignmentReference: '11122222223333333',
+        materials: ['SKU-A']
+      }
+    ];
+    assert.equal(isTransactionPostedInS4(refundTx(), [], creditMemos), true);
+  });
+
+  it('rejects refund when AssignmentReference matches but Material does not', () => {
+    const creditMemos = [
+      {
+        customerReference: '',
+        assignmentReference: '11122222223333333',
+        materials: ['OTHER-SKU']
+      }
+    ];
+    assert.equal(isTransactionPostedInS4(refundTx(), [], creditMemos), false);
+  });
+
+  it('rejects refund when neither REFUND_ID nor Assignment+Material match', () => {
+    const creditMemos = [
+      {
+        customerReference: 'other-refund',
+        assignmentReference: '999',
         materials: ['SKU-A', 'SKU-B']
+      }
+    ];
+    assert.equal(isTransactionPostedInS4(refundTx(), [], creditMemos), false);
+  });
+
+  it('strips trailing Amazon SKU segment when matching Material', () => {
+    const creditMemos = [
+      {
+        customerReference: '',
+        assignmentReference: '11122222223333333',
+        materials: ['SKU-A']
       }
     ];
     const tx = refundTx({
@@ -192,14 +247,37 @@ describe('isTransactionPostedInS4', () => {
         {
           contexts: [{ contextType: 'ProductContext', sku: 'SKU-A-US' }],
           relatedIdentifiers: []
-        },
-        {
-          contexts: [{ contextType: 'ProductContext', sku: 'SKU-B-CA' }],
-          relatedIdentifiers: []
         }
       ]
     });
     assert.equal(isTransactionPostedInS4(tx, [], creditMemos), true);
+  });
+});
+
+describe('normalizeOrderIdForAssignment', () => {
+  it('strips hyphens from Amazon order id', () => {
+    assert.equal(
+      normalizeOrderIdForAssignment('112-2766703-1949010'),
+      '11227667031949010'
+    );
+  });
+});
+
+describe('assertTrustAllAllowed', () => {
+  it('blocks TrustAll when NODE_ENV=production', () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      assert.throws(
+        () =>
+          assertTrustAllAllowed({
+            originalProperties: { TrustAll: 'true' }
+          }),
+        /not allowed in production/
+      );
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
   });
 });
 
@@ -246,11 +324,16 @@ describe('filterMissingTransactions', () => {
     );
   });
 
-  it('collects shipment and refund references separately', () => {
+  it('collects shipment refs and refund lookup keys separately', () => {
     const shipmentRefs = collectShipmentCustomerReferences([shipmentTx(), refundTx()]);
     const refundRefs = collectRefundCustomerReferences([shipmentTx(), refundTx()]);
+    const lookup = collectRefundLookupKeys([shipmentTx(), refundTx()]);
     assert.deepEqual(shipmentRefs, ['111-2222222-3333333-X1Y2Z3']);
-    assert.deepEqual(refundRefs, ['111-2222222-3333333']);
+    assert.deepEqual(refundRefs, ['amzn1.refund.abc123']);
+    assert.deepEqual(lookup, {
+      refundIds: ['amzn1.refund.abc123'],
+      assignmentRefs: ['11122222223333333']
+    });
   });
 });
 
@@ -303,7 +386,7 @@ describe('S4SalesOrderApi', () => {
 });
 
 describe('S4CreditMemoApi', () => {
-  it('queries credit memos via OData $batch', async () => {
+  it('queries credit memos by REFUND_ID or AssignmentReference via OData $batch', async () => {
     const calls = [];
     const api = new S4CreditMemoApi(
       {
@@ -311,6 +394,7 @@ describe('S4CreditMemoApi', () => {
         creditMemoPath:
           '/sap/opu/odata/sap/API_CREDIT_MEMO_REQUEST_SRV/A_CreditMemoRequest',
         refundCustomerRefField: 'PurchaseOrderByCustomer',
+        refundAssignmentRefField: 'AssignmentReference',
         refundItemNavigation: 'to_Item',
         refundMaterialField: 'Material',
         filterBatchSize: 2,
@@ -323,7 +407,8 @@ describe('S4CreditMemoApi', () => {
             d: {
               results: [
                 {
-                  PurchaseOrderByCustomer: '111-2222222-3333333',
+                  PurchaseOrderByCustomer: 'amzn1.refund.abc123',
+                  AssignmentReference: '11122222223333333',
                   to_Item: {
                     results: [{ Material: 'SKU-A' }, { Material: 'SKU-B' }]
                   }
@@ -335,19 +420,42 @@ describe('S4CreditMemoApi', () => {
       }
     );
 
-    const rows = await api.findByCustomerReferences(['r1', 'r2', 'r3']);
+    const rows = await api.findByCustomerReferences({
+      refundIds: ['rid-1', 'rid-2', 'rid-3'],
+      assignmentRefs: ['11122222223333333']
+    });
 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].queries.length, 2);
     assert.equal(calls[0].queries[0].$expand, 'to_Item');
     assert.equal(
       calls[0].queries[0].$select,
-      'PurchaseOrderByCustomer,to_Item/Material'
+      'PurchaseOrderByCustomer,AssignmentReference,to_Item/Material'
+    );
+    assert.match(
+      calls[0].queries[0].$filter,
+      /PurchaseOrderByCustomer eq 'rid-1' or PurchaseOrderByCustomer eq 'rid-2'/
     );
     assert.equal(rows.length, 2);
     assert.deepEqual(rows[0], {
-      customerReference: '111-2222222-3333333',
+      customerReference: 'amzn1.refund.abc123',
+      assignmentReference: '11122222223333333',
       materials: ['SKU-A', 'SKU-B']
     });
+  });
+
+  it('builds refund lookup filter with REFUND_ID and hyphenless AssignmentReference', () => {
+    const filter = buildRefundLookupFilter(
+      {
+        refundIds: ['amzn1.refund.xyz'],
+        assignmentRefs: ['11227667031949010']
+      },
+      'PurchaseOrderByCustomer',
+      'AssignmentReference'
+    );
+    assert.equal(
+      filter,
+      "PurchaseOrderByCustomer eq 'amzn1.refund.xyz' or AssignmentReference eq '11227667031949010'"
+    );
   });
 });

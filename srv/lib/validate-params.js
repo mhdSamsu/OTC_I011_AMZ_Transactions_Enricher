@@ -14,7 +14,7 @@ import {
   normalizeAddressSource
 } from './address-resolver.js';
 
-const TRANSACTION_STATUSES = new Set(['DEFERRED', 'RELEASED', 'DEFERRED_RELEASED']);
+const TRANSACTION_STATUSES = new Set(['DEFERRED', 'RELEASED']);
 const RELATED_IDENTIFIER_NAMES = new Set(['ORDER_ID', 'FINANCIAL_EVENT_GROUP_ID']);
 const MAX_RANGE_DAYS = 180;
 

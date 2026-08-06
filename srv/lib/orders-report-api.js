@@ -41,6 +41,7 @@ export class OrdersReportApi {
   #pollIntervalMs;
   #pollTimeoutMs;
   #maxDocumentBytes;
+  #downloadTimeoutMs;
 
   constructor(
     client,
@@ -56,7 +57,8 @@ export class OrdersReportApi {
       documentBurst = DEFAULT_DOCUMENT_BURST,
       pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
       pollTimeoutMs = DEFAULT_POLL_TIMEOUT_MS,
-      maxDocumentBytes = DEFAULT_MAX_DOCUMENT_BYTES
+      maxDocumentBytes = DEFAULT_MAX_DOCUMENT_BYTES,
+      downloadTimeoutMs = Number(process.env.SP_API_TIMEOUT_MS || 30000)
     } = {}
   ) {
     this.#client = client;
@@ -78,6 +80,7 @@ export class OrdersReportApi {
     this.#pollIntervalMs = Math.max(500, pollIntervalMs);
     this.#pollTimeoutMs = Math.max(this.#pollIntervalMs, pollTimeoutMs);
     this.#maxDocumentBytes = maxDocumentBytes;
+    this.#downloadTimeoutMs = Math.max(1000, Number(downloadTimeoutMs) || 30000);
   }
 
   /**
@@ -198,9 +201,23 @@ export class OrdersReportApi {
    * Pre-signed document URL — fetch WITHOUT the SP-API access token.
    */
   async #downloadDocument(document) {
-    const response = await fetch(document.url, {
-      headers: { 'accept-encoding': 'identity' }
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.#downloadTimeoutMs);
+    let response;
+    try {
+      response = await fetch(document.url, {
+        headers: { 'accept-encoding': 'identity' },
+        signal: controller.signal
+      });
+    } catch (error) {
+      throw Object.assign(new Error('Failed to download report document'), {
+        statusCode: 504,
+        code: 'REPORT_DOWNLOAD_FAILED',
+        cause: error
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok) {
       throw Object.assign(new Error('Failed to download report document'), {
         statusCode: 502,

@@ -24,7 +24,7 @@ import {
 } from './enrich-transactions.js';
 import {
   collectShipmentCustomerReferences,
-  collectRefundCustomerReferences,
+  collectRefundLookupKeys,
   filterMissingTransactions
 } from './s4-sales-order-match.js';
 import { formatTimestamp, resolveTimezone } from './timezone.js';
@@ -135,10 +135,10 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
 
   if (missingOnly) {
     const shipmentRefs = collectShipmentCustomerReferences(transactions);
-    const refundRefs = collectRefundCustomerReferences(transactions);
+    const refundLookup = collectRefundLookupKeys(transactions);
     const [salesOrders, creditMemos] = await Promise.all([
       s4SalesOrderApi.findByCustomerReferences(shipmentRefs),
-      s4CreditMemoApi.findByCustomerReferences(refundRefs)
+      s4CreditMemoApi.findByCustomerReferences(refundLookup)
     ]);
     const beforeCount = transactions.length;
     transactions = filterMissingTransactions(
@@ -148,7 +148,8 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
     );
     s4Metrics = {
       s4ShipmentRefs: shipmentRefs.length,
-      s4RefundRefs: refundRefs.length,
+      s4RefundRefs:
+        refundLookup.refundIds.length + refundLookup.assignmentRefs.length,
       s4SalesOrders: salesOrders.length,
       s4CreditMemos: creditMemos.length,
       amzShipmentRefunds: beforeCount,
@@ -182,8 +183,14 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
   const processEndMs = Date.now();
 
   return {
-    deferred: summarizeTransactionGroup(deferred, summaryPeriod),
-    released: summarizeTransactionGroup(released, summaryPeriod),
+    deferred: summarizeTransactionGroup(deferred, {
+      ...summaryPeriod,
+      transactionStatus: 'DEFERRED'
+    }),
+    released: summarizeTransactionGroup(released, {
+      ...summaryPeriod,
+      transactionStatus: 'RELEASED'
+    }),
     timezone: timeZone,
     processStart,
     processEnd: formatTimestamp(processEndMs, timeZone),
