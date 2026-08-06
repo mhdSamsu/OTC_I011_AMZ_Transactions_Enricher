@@ -4,11 +4,11 @@
  * Thin SP-API HTTP client.
  * Auth: LWA access token (SigV4 no longer required).
  *
- * 429 handling follows Amazon SP-API usage-plan guidance:
- * - 429 is retryable
+ * Shared retry for Finances / Orders / Reports:
+ * - Retry only after failure (429 / 5xx / network); success never retries
  * - Prefer Retry-After when present
  * - Otherwise exponential backoff with jitter
- * - Read x-amzn-RateLimit-Limit when available (do not hard-depend on it)
+ * - Default maxRetries = 3 (1 try + 3 retries)
  * @see https://developer-docs.amazon.com/sp-api/docs/usage-plans-and-rate-limits
  */
 export class SpApiClient {
@@ -19,23 +19,32 @@ export class SpApiClient {
   #timeoutMs;
   #lastRateLimitHeader = null;
 
-  constructor({ endpoint, userAgent, tokenManager, maxRetries = 4, timeoutMs = 30000 }) {
+  constructor({ endpoint, userAgent, tokenManager, maxRetries = 3, timeoutMs = 30000 }) {
     this.#endpoint = endpoint.replace(/\/$/, '');
     this.#userAgent = userAgent;
     this.#tokenManager = tokenManager;
-    this.#maxRetries = maxRetries;
+    this.#maxRetries = Math.max(0, Number(maxRetries) || 0);
     this.#timeoutMs = timeoutMs;
   }
 
-  async get(path, { query } = {}) {
-    return this.#request('GET', path, { query });
+  /**
+   * @param {string} path
+   * @param {{ query?: object, maxRetries?: number }} [options]
+   */
+  async get(path, { query, maxRetries } = {}) {
+    return this.#request('GET', path, { query, maxRetries });
   }
 
-  async post(path, body, { query } = {}) {
-    return this.#request('POST', path, { query, body });
+  /**
+   * @param {string} path
+   * @param {unknown} body
+   * @param {{ query?: object, maxRetries?: number }} [options]
+   */
+  async post(path, body, { query, maxRetries } = {}) {
+    return this.#request('POST', path, { query, body, maxRetries });
   }
 
-  async #request(method, path, { query, body } = {}) {
+  async #request(method, path, { query, body, maxRetries } = {}) {
     const url = new URL(`${this.#endpoint}${path}`);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
@@ -53,6 +62,12 @@ export class SpApiClient {
         }
       }
     }
+
+    // Retries only after failure (429 / 5xx / network). Success never retries.
+    const retries =
+      maxRetries === undefined || maxRetries === null
+        ? this.#maxRetries
+        : Math.max(0, Number(maxRetries) || 0);
 
     let attempt = 0;
     // eslint-disable-next-line no-constant-condition
@@ -91,7 +106,8 @@ export class SpApiClient {
         }
 
         const retryable = response.status === 429 || response.status >= 500;
-        if (!retryable || attempt > this.#maxRetries) {
+        // attempt 1 = first try; retries = additional attempts after failure
+        if (!retryable || attempt > retries) {
           throw Object.assign(new Error(`SP-API ${method} ${path} failed`), {
             statusCode: response.status,
             code: response.status === 429 ? 'SP_API_RATE_LIMIT' : 'SP_API_ERROR',
@@ -112,7 +128,7 @@ export class SpApiClient {
         ) {
           throw error;
         }
-        if (attempt > this.#maxRetries) {
+        if (attempt > retries) {
           throw Object.assign(new Error(`SP-API ${method} ${path} network failure`), {
             statusCode: 503,
             code: 'SP_API_NETWORK_ERROR',
@@ -147,8 +163,8 @@ function backoffMs(attempt, statusCode, retryAfterHeader) {
     return fromHeader + Math.floor(Math.random() * 250);
   }
 
-  // 429 without Retry-After: longer exponential backoff (Orders getOrder
-  // defaults to 0.5 rps; keep retries from stampeding the quota).
+  // 429 without Retry-After: longer exponential backoff so retries
+  // do not stampede Amazon's Orders quota.
   if (statusCode === 429) {
     const base = Math.min(60_000, 2_000 * 2 ** (attempt - 1));
     return base + Math.floor(Math.random() * 1_000);

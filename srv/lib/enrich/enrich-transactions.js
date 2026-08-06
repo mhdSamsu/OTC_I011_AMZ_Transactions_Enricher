@@ -45,22 +45,6 @@ export function extractAmazonOrderId(transaction) {
 }
 
 /**
- * Absolute currency amount from the transaction header.
- * @returns {number|null}
- */
-export function extractTotalAmount(transaction) {
-  const raw =
-    transaction?.totalAmount?.currencyAmount ??
-    transaction?.totalAmount?.CurrencyAmount ??
-    null;
-  if (raw === undefined || raw === null || raw === '') {
-    return null;
-  }
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
-
-/**
  * SKUs from item / header ProductContext entries (and SKU related identifiers).
  * @returns {string[]}
  */
@@ -118,7 +102,7 @@ export function isDeferredTransaction(transaction) {
 }
 
 /** Amazon DEFERRED_RELEASED rows are ignored (not returned). */
-export function isDeferredReleasedTransaction(transaction) {
+function isDeferredReleasedTransaction(transaction) {
   return (
     String(transaction?.transactionStatus || '').toUpperCase() ===
     'DEFERRED_RELEASED'

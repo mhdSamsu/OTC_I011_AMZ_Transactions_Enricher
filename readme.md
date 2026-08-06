@@ -2,10 +2,10 @@
 
 CAP service that calls Amazon SP-API **Finances `listTransactions`**, keeps **Shipment** and **Refund** rows, then attaches **shipping address** (city / stateOrRegion / countryCode) for each transaction’s `ORDER_ID`.
 
-Address enrichment (default: **`report-then-orders`**):
+Address enrichment (default: **`orders`** — `getOrder` only):
 
-1. **Reports API** — one `GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL` flat file for a padded time window  
-2. **Orders API v2026-01-01 `getOrder`** (`includedData=RECIPIENT`) — only for order IDs the report missed (or if the report fails)
+1. **Orders API v2026-01-01 `getOrder`** (`includedData=RECIPIENT`) — default path  
+2. Optional **Reports API** — when `addressSource` is `report` or `report-then-orders`
 
 ## Endpoint
 
@@ -15,7 +15,7 @@ GET /odata/v4/amazon-transactions/listTransactionsWithShippingAddress(
   postedBefore='2026-07-29T16:30:00-07:00',
   marketplaceId='ATVPDKIKX0DER',
   timezone='America/Los_Angeles',
-  addressSource='report-then-orders'
+  addressSource='orders'
 )
 ```
 
@@ -112,9 +112,9 @@ missing IDs → getOrder (v2026-01-01, includedData=RECIPIENT)
 
 | `addressSource` | Behaviour |
 | --- | --- |
-| `report-then-orders` (default) | Report first; `getOrder` for misses / report failure |
+| `orders` (default) | `getOrder` only (no report) |
 | `report` | Report only; misses stay `UNAVAILABLE` |
-| `orders` | `getOrder` only (no report) |
+| `report-then-orders` | Report first; `getOrder` for misses / report failure |
 
 Report windows are padded because Finances uses **posted** time while the orders report uses **last-updated** time. Defaults: lookback **120** minutes, lookahead **15** minutes.
 
@@ -173,18 +173,18 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 | `SP_API_REPORT_LOOKAHEAD_MINUTES` | `15` |
 | `SP_API_REPORT_MAX_BYTES` | `67108864` |
 
-### Orders `getOrder` rate limit & HTTP client
+### SP-API HTTP client (Finances / Orders / Reports)
 
 | Key | Default |
 | --- | --- |
-| `SP_API_GET_ORDER_RATE` | `0.5` (requests/sec) |
-| `SP_API_GET_ORDER_BURST` | `30` |
-| `SP_API_MAX_RETRIES` | `4` (up to 5 attempts; honors `Retry-After` on 429) |
+| `SP_API_MAX_RETRIES` | `3` (retry only after failure: 429 / 5xx / network; honors `Retry-After`) |
 | `SP_API_TIMEOUT_MS` | `30000` |
 | `SP_API_USER_AGENT` | `OTC_I011_AMZ_Transactions_Enricher/1.0 (...)` |
 | `SP_API_MAX_TRANSACTION_PAGES` | `500` |
 
-Keep **`instances: 1`** in `mta.yaml`. Concurrent enrichments share one Orders token bucket and the same Amazon quota.
+All Amazon SP-API calls share this client. Success never retries; on throttling/errors the client waits and retries up to `SP_API_MAX_RETRIES`.
+
+Keep **`instances: 1`** in `mta.yaml`. Concurrent enrichments share the same Amazon quota.
 
 ## Local run
 
@@ -220,7 +220,7 @@ Ensure destinations **`Amazon_SP_API`** and **`S425_ODATA`** exist in the subacc
 
 Deploy binds **Destination**, **Connectivity** (for OnPremise S/4), **XSUAA**, and **Application Logging**. Health check: `GET /health` → `{ "status": "UP" }`.
 
-For long windows, align CPI HTTP Receiver timeout with realistic `processTime` (report up to `SP_API_REPORT_POLL_TIMEOUT_MS`, default 5 min; each leftover `getOrder` ~0.5 rps). Prefer windows under a few hours; stagger US/CA jobs so they do not overlap.
+For long windows, align CPI HTTP Receiver timeout with realistic `processTime` (report up to `SP_API_REPORT_POLL_TIMEOUT_MS`, default 5 min; leftover `getOrder` calls retry on failure with backoff). Prefer windows under a few hours; stagger US/CA jobs so they do not overlap.
 
 ## Amazon prerequisites
 

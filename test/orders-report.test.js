@@ -3,12 +3,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { OrdersReportApi, parseOrdersFlatFile } from '../srv/lib/orders-report-api.js';
+import { OrdersReportApi, parseOrdersFlatFile } from '../srv/lib/amazon/orders-report-api.js';
 import {
   AddressResolver,
   ADDRESS_SOURCES,
   buildReportWindow
-} from '../srv/lib/address-resolver.js';
+} from '../srv/lib/address/address-resolver.js';
 
 const HEADER = [
   'amazon-order-id',

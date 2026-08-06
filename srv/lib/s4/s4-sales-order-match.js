@@ -16,7 +16,7 @@ import {
   extractRelatedIdentifier,
   extractTransactionSkus,
   isShipmentOrRefund
-} from './enrich-transactions.js';
+} from '../enrich/enrich-transactions.js';
 
 /**
  * Build Customer Reference used for Shipment matching: `{orderId}-{shipmentId}`.
@@ -38,9 +38,6 @@ export function buildShipmentCustomerReference(transaction) {
 export function collectShipmentCustomerReferences(transactions) {
   const refs = new Set();
   for (const tx of transactions || []) {
-    if (!isShipmentOrRefund(tx)) {
-      continue;
-    }
     const type = String(tx?.transactionType || '').toUpperCase();
     if (type !== 'SHIPMENT') {
       continue;
@@ -61,9 +58,6 @@ export function collectRefundLookupKeys(transactions) {
   const refundIds = new Set();
   const assignmentRefs = new Set();
   for (const tx of transactions || []) {
-    if (!isShipmentOrRefund(tx)) {
-      continue;
-    }
     const type = String(tx?.transactionType || '').toUpperCase();
     if (type !== 'REFUND') {
       continue;
@@ -82,13 +76,6 @@ export function collectRefundLookupKeys(transactions) {
     refundIds: [...refundIds],
     assignmentRefs: [...assignmentRefs]
   };
-}
-
-/**
- * @returns {string[]} REFUND_ID values (for metrics / tests). Prefer collectRefundLookupKeys.
- */
-export function collectRefundCustomerReferences(transactions) {
-  return collectRefundLookupKeys(transactions).refundIds;
 }
 
 /**

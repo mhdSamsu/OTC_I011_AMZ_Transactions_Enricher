@@ -2,8 +2,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { jsonToXml, sanitizeTag } from '../srv/lib/json-to-xml.js';
-import { wantsXml } from '../srv/lib/xml-accept-middleware.js';
+import { jsonToXml, sanitizeTag } from '../srv/lib/http/json-to-xml.js';
+import { wantsXml } from '../srv/lib/http/xml-accept-middleware.js';
 
 describe('jsonToXml', () => {
   it('converts nested objects and arrays', () => {

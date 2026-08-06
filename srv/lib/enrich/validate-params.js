@@ -12,7 +12,7 @@ import {
   ADDRESS_SOURCES,
   isValidAddressSource,
   normalizeAddressSource
-} from './address-resolver.js';
+} from '../address/address-resolver.js';
 
 const TRANSACTION_STATUSES = new Set(['DEFERRED', 'RELEASED']);
 const RELATED_IDENTIFIER_NAMES = new Set(['ORDER_ID', 'FINANCIAL_EVENT_GROUP_ID']);

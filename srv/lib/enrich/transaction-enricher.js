@@ -4,16 +4,16 @@
  * Composition root for listTransactions + shipping-address enrichment,
  * and for S/4HANA missing-transaction detection (delay / catch-up posting).
  */
-import { getConfig } from './config.js';
-import { getS4Config } from './s4-config.js';
-import { LwaTokenManager } from './lwa-token-manager.js';
-import { SpApiClient } from './sp-api-client.js';
-import { FinancesApi } from './finances-api.js';
-import { OrdersApi } from './orders-api.js';
-import { OrdersReportApi } from './orders-report-api.js';
-import { AddressResolver } from './address-resolver.js';
-import { S4SalesOrderApi } from './s4-sales-order-api.js';
-import { S4CreditMemoApi } from './s4-credit-memo-api.js';
+import { getConfig } from '../config/config.js';
+import { getS4Config } from '../s4/s4-config.js';
+import { LwaTokenManager } from '../amazon/lwa-token-manager.js';
+import { SpApiClient } from '../amazon/sp-api-client.js';
+import { FinancesApi } from '../amazon/finances-api.js';
+import { OrdersApi } from '../amazon/orders-api.js';
+import { OrdersReportApi } from '../amazon/orders-report-api.js';
+import { AddressResolver } from '../address/address-resolver.js';
+import { S4SalesOrderApi } from '../s4/s4-sales-order-api.js';
+import { S4CreditMemoApi } from '../s4/s4-credit-memo-api.js';
 import { validateListTransactionsParams } from './validate-params.js';
 import {
   enrichTransactions,
@@ -26,7 +26,7 @@ import {
   collectShipmentCustomerReferences,
   collectRefundLookupKeys,
   filterMissingTransactions
-} from './s4-sales-order-match.js';
+} from '../s4/s4-sales-order-match.js';
 import { formatTimestamp, resolveTimezone } from './timezone.js';
 
 /** Process-wide service graph (destination config + SP-API / S4 clients). */
@@ -44,9 +44,7 @@ function createServices() {
     });
 
     const ordersApi = new OrdersApi(client, {
-      ordersPath: config.spApi.ordersPath,
-      getOrderRatePerSecond: config.spApi.getOrderRatePerSecond,
-      getOrderBurst: config.spApi.getOrderBurst
+      ordersPath: config.spApi.ordersPath
     });
 
     const reportConfig = config.spApi.report || {};

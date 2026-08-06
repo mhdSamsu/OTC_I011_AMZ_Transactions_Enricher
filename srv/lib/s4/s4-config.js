@@ -2,7 +2,7 @@
 
 /**
  * S/4HANA lookup settings for missing-transaction matching.
- * Connectivity: axios + BTP destination (see s4-http.js).
+ * Connectivity: Cloud SDK HTTP + BTP destination (see s4-http.js).
  */
 import { getDestination } from '@sap-cloud-sdk/connectivity';
 
@@ -34,11 +34,6 @@ export async function getS4Config() {
     cached = loadS4Config();
   }
   return cached;
-}
-
-/** @internal test helper */
-export function __resetS4ConfigCacheForTests() {
-  cached = undefined;
 }
 
 async function loadS4Config() {

@@ -4,7 +4,7 @@ import cds from '@sap/cds';
 import {
   listTransactionsWithShippingAddress,
   listMissingTransactionsWithShippingAddress
-} from './lib/transaction-enricher.js';
+} from './lib/enrich/transaction-enricher.js';
 
 const LOG = cds.log('amazon-transactions');
 
