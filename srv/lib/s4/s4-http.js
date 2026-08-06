@@ -53,23 +53,6 @@ export async function s4BatchGet(opts) {
 }
 
 /**
- * Single OData GET (kept for diagnostics / fallbacks).
- * @param {{
- *   destinationName: string,
- *   path: string,
- *   query?: Record<string, string|undefined>,
- *   timeoutMs?: number
- * }} opts
- */
-export async function s4Get(opts) {
-  const bodies = await s4BatchGet({
-    ...opts,
-    queries: [opts.query || {}]
-  });
-  return bodies[0];
-}
-
-/**
  * Build OData V2 multipart $batch request body (CRLF).
  * @param {string} boundary
  * @param {string[]} relativeGetUrls — e.g. A_SalesOrder?$filter=...

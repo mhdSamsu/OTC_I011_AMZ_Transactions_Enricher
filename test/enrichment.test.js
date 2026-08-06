@@ -2,7 +2,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateListTransactionsParams } from '../srv/lib/validate-params.js';
+import { validateListTransactionsParams } from '../srv/lib/enrich/validate-params.js';
 import {
   sanitizeErrorMessageForLog,
   sanitizeMetricsForLog
@@ -14,7 +14,7 @@ import {
   isDeferredTransaction,
   partitionByTransactionStatus,
   summarizeTransactionGroup
-} from '../srv/lib/enrich-transactions.js';
+} from '../srv/lib/enrich/enrich-transactions.js';
 
 describe('validateListTransactionsParams', () => {
   it('requires postedAfter when no related identifier filter', () => {
@@ -68,19 +68,19 @@ describe('validateListTransactionsParams', () => {
     );
   });
 
-  it('defaults addressSource to report-then-orders', () => {
+  it('defaults addressSource to orders', () => {
     const result = validateListTransactionsParams({
       postedAfter: '2026-01-01T00:00:00Z'
     });
-    assert.equal(result.addressSource, 'report-then-orders');
+    assert.equal(result.addressSource, 'orders');
   });
 
-  it('accepts addressSource=orders', () => {
+  it('accepts addressSource=report-then-orders', () => {
     const result = validateListTransactionsParams({
       postedAfter: '2026-01-01T00:00:00Z',
-      addressSource: 'orders'
+      addressSource: 'report-then-orders'
     });
-    assert.equal(result.addressSource, 'orders');
+    assert.equal(result.addressSource, 'report-then-orders');
   });
 
   it('rejects invalid addressSource', () => {
@@ -292,7 +292,7 @@ describe('summarizeTransactionGroup', () => {
 
 describe('timezone helpers', () => {
   it('uses UTC when timezone is omitted', async () => {
-    const { formatTimestamp, resolveTimezone } = await import('../srv/lib/timezone.js');
+    const { formatTimestamp, resolveTimezone } = await import('../srv/lib/enrich/timezone.js');
     assert.equal(resolveTimezone(undefined), null);
     assert.equal(resolveTimezone(''), null);
     assert.equal(resolveTimezone('America/New_York'), 'America/New_York');
@@ -300,7 +300,7 @@ describe('timezone helpers', () => {
   });
 
   it('formats instants in a provided timezone with offset', async () => {
-    const { formatInTimezone } = await import('../srv/lib/timezone.js');
+    const { formatInTimezone } = await import('../srv/lib/enrich/timezone.js');
     const formatted = formatInTimezone('2026-01-01T08:00:00.000Z', 'America/Los_Angeles');
     assert.equal(formatted, '2026-01-01T00:00:00-08:00');
   });
@@ -340,7 +340,7 @@ describe('timezone helpers', () => {
 
 describe('FinancesApi.listAllTransactions', () => {
   it('follows nextToken until exhausted', async () => {
-    const { FinancesApi } = await import('../srv/lib/finances-api.js');
+    const { FinancesApi } = await import('../srv/lib/amazon/finances-api.js');
     const calls = [];
     const client = {
       async get(_path, { query }) {
@@ -383,7 +383,7 @@ describe('FinancesApi.listAllTransactions', () => {
   });
 
   it('stops when the first page has no nextToken', async () => {
-    const { FinancesApi } = await import('../srv/lib/finances-api.js');
+    const { FinancesApi } = await import('../srv/lib/amazon/finances-api.js');
     const client = {
       async get() {
         return {

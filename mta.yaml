@@ -37,7 +37,6 @@ modules:
       SP_API_FINANCES_TRANSACTIONS_PATH: /finances/2024-06-19/transactions
       SP_API_CREATE_REPORT_PATH: /reports/2021-06-30/reports
       SP_API_REPORT_DOCUMENT_PATH: /reports/2021-06-30/documents
-      SP_API_REPORT_POLL_TIMEOUT_MS: 300000
       # S/4HANA OData via destination S425_ODATA
       S4_DESTINATION: S425_ODATA
 

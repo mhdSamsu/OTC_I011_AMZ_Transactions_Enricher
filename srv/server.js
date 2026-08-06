@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import cds from '@sap/cds';
-import { createXmlAcceptMiddleware } from './lib/xml-accept-middleware.js';
+import { createXmlAcceptMiddleware } from './lib/http/xml-accept-middleware.js';
 
 loadLocalEnvFile();
 

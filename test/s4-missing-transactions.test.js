@@ -4,30 +4,28 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildShipmentCustomerReference,
-  collectRefundCustomerReferences,
   collectRefundLookupKeys,
   collectShipmentCustomerReferences,
   filterMissingTransactions,
   isTransactionPostedInS4,
   normalizeAmzSkuForMaterialMatch,
   normalizeOrderIdForAssignment
-} from '../srv/lib/s4-sales-order-match.js';
+} from '../srv/lib/s4/s4-sales-order-match.js';
 import {
   buildODataBatchBody,
   parseODataBatchResponse,
   splitEntityPath,
   assertTrustAllAllowed
-} from '../srv/lib/s4-http.js';
-import { S4SalesOrderApi } from '../srv/lib/s4-sales-order-api.js';
+} from '../srv/lib/s4/s4-http.js';
+import { S4SalesOrderApi } from '../srv/lib/s4/s4-sales-order-api.js';
 import {
   buildRefundLookupFilter,
   S4CreditMemoApi
-} from '../srv/lib/s4-credit-memo-api.js';
+} from '../srv/lib/s4/s4-credit-memo-api.js';
 import {
   extractRelatedIdentifier,
-  extractTransactionSkus,
-  extractTotalAmount
-} from '../srv/lib/enrich-transactions.js';
+  extractTransactionSkus
+} from '../srv/lib/enrich/enrich-transactions.js';
 
 function shipmentTx(overrides = {}) {
   return {
@@ -138,7 +136,6 @@ describe('extract helpers for S/4 matching', () => {
   it('reads SHIPMENT_ID and SKUs', () => {
     const tx = shipmentTx();
     assert.equal(extractRelatedIdentifier(tx, 'SHIPMENT_ID'), 'X1Y2Z3');
-    assert.equal(extractTotalAmount(refundTx()), -25.5);
     assert.deepEqual(extractTransactionSkus(refundTx()), ['SKU-A', 'SKU-B']);
   });
 });
@@ -326,10 +323,8 @@ describe('filterMissingTransactions', () => {
 
   it('collects shipment refs and refund lookup keys separately', () => {
     const shipmentRefs = collectShipmentCustomerReferences([shipmentTx(), refundTx()]);
-    const refundRefs = collectRefundCustomerReferences([shipmentTx(), refundTx()]);
     const lookup = collectRefundLookupKeys([shipmentTx(), refundTx()]);
     assert.deepEqual(shipmentRefs, ['111-2222222-3333333-X1Y2Z3']);
-    assert.deepEqual(refundRefs, ['amzn1.refund.abc123']);
     assert.deepEqual(lookup, {
       refundIds: ['amzn1.refund.abc123'],
       assignmentRefs: ['11122222223333333']

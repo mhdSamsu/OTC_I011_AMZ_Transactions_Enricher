@@ -10,7 +10,7 @@
  * Values resolve as: Destination property → process.env → built-in default.
  */
 import { getDestination } from '@sap-cloud-sdk/connectivity';
-import { resolveTimezone } from './timezone.js';
+import { resolveTimezone } from '../enrich/timezone.js';
 
 const REGION_ENDPOINTS = {
   NA: 'https://sellingpartnerapi-na.amazon.com',
@@ -88,9 +88,7 @@ export async function loadConfigFromDestination(
         'SP_API_FINANCES_TRANSACTIONS_PATH',
         '/finances/2024-06-19/transactions'
       ),
-      getOrderRatePerSecond: Number(cfg('SP_API_GET_ORDER_RATE', '0.5')),
-      getOrderBurst: Number(cfg('SP_API_GET_ORDER_BURST', '30')),
-      maxRetries: Number(cfg('SP_API_MAX_RETRIES', '4')),
+      maxRetries: Number(cfg('SP_API_MAX_RETRIES', '3')),
       requestTimeoutMs: Number(cfg('SP_API_TIMEOUT_MS', '30000')),
       maxTransactionPages: Number(cfg('SP_API_MAX_TRANSACTION_PAGES', '500')),
       report: {

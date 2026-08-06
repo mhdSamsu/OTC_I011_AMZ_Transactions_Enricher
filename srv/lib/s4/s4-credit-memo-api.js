@@ -30,8 +30,8 @@ export class S4CreditMemoApi {
   }
 
   /**
-   * @param {{ refundIds?: string[], assignmentRefs?: string[] } | string[]} lookup
-   *        Object with REFUND_IDs + hyphenless OrderIDs, or legacy string[] of REFUND_IDs.
+   * @param {{ refundIds?: string[], assignmentRefs?: string[] }} lookup
+   *        REFUND_IDs + hyphenless OrderIDs for AssignmentReference.
    * @returns {Promise<Array<{
    *   customerReference: string,
    *   assignmentReference: string,
@@ -39,7 +39,8 @@ export class S4CreditMemoApi {
    * }>>}
    */
   async findByCustomerReferences(lookup) {
-    const { refundIds, assignmentRefs } = normalizeLookup(lookup);
+    const refundIds = uniqueNonEmpty(lookup?.refundIds);
+    const assignmentRefs = uniqueNonEmpty(lookup?.assignmentRefs);
     if (refundIds.length === 0 && assignmentRefs.length === 0) {
       return [];
     }
@@ -116,16 +117,6 @@ export function buildRefundFilterParts(keys, poField, assignmentField) {
  */
 export function buildRefundLookupFilter(keys, poField, assignmentField) {
   return buildRefundFilterParts(keys, poField, assignmentField).join(' or ');
-}
-
-function normalizeLookup(lookup) {
-  if (Array.isArray(lookup)) {
-    return { refundIds: uniqueNonEmpty(lookup), assignmentRefs: [] };
-  }
-  return {
-    refundIds: uniqueNonEmpty(lookup?.refundIds),
-    assignmentRefs: uniqueNonEmpty(lookup?.assignmentRefs)
-  };
 }
 
 function mapCreditMemo(row, config) {

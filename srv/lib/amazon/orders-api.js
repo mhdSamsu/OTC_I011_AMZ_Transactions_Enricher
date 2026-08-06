@@ -1,47 +1,28 @@
 'use strict';
 
-import { TokenBucketRateLimiter } from './rate-limiter.js';
 import { normalizeApiPath } from './api-path.js';
 
 /**
  * Orders API v2026-01-01 — per-order shipping address lookup.
  *
  * Uses getOrder with includedData=RECIPIENT (role-based PII; RDT not required).
- * Default usage plan: 0.5 rps, burst 30.
+ * Retries use the shared SpApiClient (failure-only: 429 / 5xx / network).
  *
  * @see https://developer-docs.amazon.com/sp-api/reference/getorder-3
  */
 const DEFAULT_ORDERS_PATH = '/orders/2026-01-01/orders';
-const DEFAULT_GET_ORDER_RATE = 0.5;
-const DEFAULT_GET_ORDER_BURST = 30;
 
 export class OrdersApi {
   #client;
   #ordersPath;
-  #getOrderLimiter;
 
   /**
    * @param {import('./sp-api-client.js').SpApiClient} client
-   * @param {{
-   *   ordersPath?: string,
-   *   getOrderRatePerSecond?: number,
-   *   getOrderBurst?: number
-   * }} [options]
+   * @param {{ ordersPath?: string }} [options]
    */
-  constructor(
-    client,
-    {
-      ordersPath = DEFAULT_ORDERS_PATH,
-      getOrderRatePerSecond = DEFAULT_GET_ORDER_RATE,
-      getOrderBurst = DEFAULT_GET_ORDER_BURST
-    } = {}
-  ) {
+  constructor(client, { ordersPath = DEFAULT_ORDERS_PATH } = {}) {
     this.#client = client;
     this.#ordersPath = normalizeApiPath(ordersPath, DEFAULT_ORDERS_PATH);
-    this.#getOrderLimiter = new TokenBucketRateLimiter({
-      ratePerSecond: getOrderRatePerSecond,
-      burst: getOrderBurst
-    });
   }
 
   /**
@@ -56,7 +37,6 @@ export class OrdersApi {
 
     for (const orderId of uniqueIds) {
       try {
-        await this.#getOrderLimiter.acquire();
         const response = await this.#client.get(
           `${this.#ordersPath}/${encodeURIComponent(orderId)}`,
           { query: { includedData: ['RECIPIENT'] } }

@@ -4,9 +4,9 @@
  * Resolves shipping addresses for Finances ORDER_IDs.
  *
  * Strategies (request param `addressSource`):
- * - orders             — Orders getOrder only
+ * - orders             — Orders getOrder only (default)
  * - report             — Reports flat file only
- * - report-then-orders — report first; getOrder for misses (default)
+ * - report-then-orders — report first; getOrder for misses
  *
  * The orders report is keyed on last-updated-date, so the Finances posted
  * window is padded via buildReportWindow before createReport.
@@ -194,12 +194,12 @@ export function buildReportWindow(
  */
 export function normalizeAddressSource(source) {
   if (source === undefined || source === null || String(source).trim() === '') {
-    return ADDRESS_SOURCES.REPORT_THEN_ORDERS;
+    return ADDRESS_SOURCES.ORDERS;
   }
   const value = String(source).trim().toLowerCase();
   return ADDRESS_SOURCE_VALUES.has(value)
     ? value
-    : ADDRESS_SOURCES.REPORT_THEN_ORDERS;
+    : ADDRESS_SOURCES.ORDERS;
 }
 
 /**
