@@ -121,7 +121,10 @@ function mediaQuality(accept, pattern) {
 
 function pickRootTag(req) {
   const path = String(req.path || req.url || '');
-  if (path.includes('listTransactionsWithShippingAddress')) {
+  if (
+    path.includes('listTransactionsWithShippingAddress') ||
+    path.includes('listMissingTransactionsWithShippingAddress')
+  ) {
     return 'ListTransactionsResult';
   }
   return 'response';
