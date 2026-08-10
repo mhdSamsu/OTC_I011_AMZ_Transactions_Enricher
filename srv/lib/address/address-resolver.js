@@ -4,9 +4,11 @@
  * Resolves shipping addresses for Finances ORDER_IDs.
  *
  * Strategies (request param `addressSource`):
- * - orders             — Orders getOrder only (default)
- * - report             — Reports flat file only
- * - report-then-orders — report first; getOrder for misses
+ * - orders — getOrder first; one XML/flat orders report for misses (default)
+ * - report — Reports API only (no getOrder)
+ *
+ * Report fallback is batched once per request (not per order) and only runs
+ * when getOrder left addresses UNAVAILABLE/ERROR and a report window is available.
  *
  * The orders report is keyed on last-updated-date, so the Finances posted
  * window is padded via buildReportWindow before createReport.
@@ -18,8 +20,7 @@ const MIN_END_AGE_MS = 2 * 60 * 1000;
 
 export const ADDRESS_SOURCES = Object.freeze({
   ORDERS: 'orders',
-  REPORT: 'report',
-  REPORT_THEN_ORDERS: 'report-then-orders'
+  REPORT: 'report'
 });
 
 const ADDRESS_SOURCE_VALUES = new Set(Object.values(ADDRESS_SOURCES));
@@ -32,8 +33,8 @@ export class AddressResolver {
 
   /**
    * @param {{
-   *   ordersApi: import('./orders-api.js').OrdersApi,
-   *   reportApi?: import('./orders-report-api.js').OrdersReportApi|null,
+   *   ordersApi: import('../amazon/orders-api.js').OrdersApi,
+   *   reportApi?: import('../amazon/orders-report-api.js').OrdersReportApi|null,
    *   reportLookbackMs?: number,
    *   reportLookaheadMs?: number
    * }} options
@@ -69,16 +70,82 @@ export class AddressResolver {
       return { addresses: new Map(), metrics };
     }
 
-    const canUseReport =
-      this.#reportApi &&
-      source !== ADDRESS_SOURCES.ORDERS &&
-      Boolean(options.postedAfter) &&
-      Boolean(options.marketplaceId);
-
-    if (!canUseReport) {
-      return this.#resolveViaOrders(uniqueIds, metrics);
+    if (source === ADDRESS_SOURCES.REPORT) {
+      if (!this.#reportApi) {
+        throw Object.assign(new Error('Orders report API is not configured'), {
+          statusCode: 500,
+          code: 'REPORT_NOT_CONFIGURED'
+        });
+      }
+      if (!options.postedAfter || !options.marketplaceId) {
+        throw Object.assign(
+          new Error('postedAfter and marketplaceId are required when addressSource=report'),
+          { statusCode: 400, code: 'VALIDATION_ERROR' }
+        );
+      }
+      return this.#resolveViaReport(uniqueIds, options, metrics);
     }
 
+    // Default: getOrder first, then one batched report for misses.
+    const { addresses } = await this.#resolveViaOrders(uniqueIds, metrics);
+    await this.#fillMissesFromReport(addresses, uniqueIds, options, metrics);
+    return { addresses, metrics };
+  }
+
+  /**
+   * One report for all getOrder misses — skip entirely when nothing to fill.
+   */
+  async #fillMissesFromReport(addresses, uniqueIds, options, metrics) {
+    if (!this.#reportApi || !options.postedAfter || !options.marketplaceId) {
+      return;
+    }
+
+    const missingIds = uniqueIds.filter((orderId) => needsReportFallback(addresses.get(orderId)));
+    if (missingIds.length === 0) {
+      return;
+    }
+
+    metrics.reportFallbackCandidates = missingIds.length;
+    const startedAt = Date.now();
+
+    try {
+      const window = buildReportWindow(options, {
+        lookbackMs: this.#lookbackMs,
+        lookaheadMs: this.#lookaheadMs
+      });
+      const report = await this.#reportApi.fetchAddressIndex({
+        ...window,
+        marketplaceIds: [options.marketplaceId]
+      });
+
+      metrics.reportUsed = true;
+      metrics.reportFallback = true;
+      metrics.reportId = report.reportId;
+      metrics.reportStatus = report.processingStatus;
+      metrics.reportRows = report.rowCount;
+      metrics.reportBytes = report.bytes;
+      metrics.reportMs += Date.now() - startedAt;
+
+      for (const orderId of missingIds) {
+        const address = report.addresses.get(orderId);
+        if (!address || !hasAnyValue(address)) {
+          continue;
+        }
+        metrics.reportHits += 1;
+        addresses.set(orderId, {
+          status: 'RESOLVED',
+          address,
+          message: null
+        });
+      }
+    } catch (error) {
+      metrics.reportMs += Date.now() - startedAt;
+      metrics.reportError = error.code || 'REPORT_FAILED';
+      // Soft fallback: keep getOrder UNAVAILABLE/ERROR results.
+    }
+  }
+
+  async #resolveViaReport(uniqueIds, options, metrics) {
     const addresses = new Map();
     const startedAt = Date.now();
 
@@ -114,21 +181,7 @@ export class AddressResolver {
     } catch (error) {
       metrics.reportMs = Date.now() - startedAt;
       metrics.reportError = error.code || 'REPORT_FAILED';
-
-      // report-only: surface the failure. Otherwise fall through to getOrder.
-      if (source === ADDRESS_SOURCES.REPORT) {
-        throw error;
-      }
-      metrics.reportFallback = true;
-    }
-
-    const missing = uniqueIds.filter((orderId) => !addresses.has(orderId));
-
-    if (missing.length && source !== ADDRESS_SOURCES.REPORT) {
-      const { addresses: viaOrders } = await this.#resolveViaOrders(missing, metrics);
-      for (const [orderId, entry] of viaOrders) {
-        addresses.set(orderId, entry);
-      }
+      throw error;
     }
 
     for (const orderId of uniqueIds) {
@@ -146,14 +199,33 @@ export class AddressResolver {
 
   async #resolveViaOrders(orderIds, metrics) {
     const startedAt = Date.now();
-    const addresses = await this.#ordersApi.getShippingAddressesByOrderIds(orderIds);
+    const { addresses, stats } = await this.#ordersApi.getShippingAddressesByOrderIds(
+      orderIds
+    );
 
     metrics.ordersLookups += orderIds.length;
     metrics.ordersCalls += orderIds.length;
+    metrics.ordersSuccesses += stats.ordersSuccesses;
+    metrics.ordersErrors += stats.ordersErrors;
+    metrics.orders429Count += stats.orders429Count;
+    if (
+      stats.ordersSuccessesBeforeFirst429 !== null &&
+      metrics.ordersSuccessesBeforeFirst429 === null
+    ) {
+      metrics.ordersSuccessesBeforeFirst429 = stats.ordersSuccessesBeforeFirst429;
+    }
     metrics.ordersMs += Date.now() - startedAt;
 
     return { addresses, metrics };
   }
+}
+
+function needsReportFallback(entry) {
+  if (!entry) {
+    return true;
+  }
+  // Address missing from getOrder, or getOrder failed (e.g. 429) — try report once.
+  return entry.status === 'UNAVAILABLE' || entry.status === 'ERROR';
 }
 
 /**
@@ -218,16 +290,21 @@ function emptyMetrics(source, orderIds) {
     source,
     orderIds,
     reportUsed: false,
+    reportFallback: false,
+    reportFallbackCandidates: 0,
     reportId: null,
     reportStatus: null,
     reportRows: 0,
     reportBytes: 0,
     reportMs: 0,
     reportHits: 0,
-    reportFallback: false,
     reportError: null,
     ordersLookups: 0,
     ordersCalls: 0,
+    ordersSuccesses: 0,
+    ordersErrors: 0,
+    orders429Count: 0,
+    ordersSuccessesBeforeFirst429: null,
     ordersMs: 0
   };
 }

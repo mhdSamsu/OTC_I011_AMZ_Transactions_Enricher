@@ -75,12 +75,23 @@ describe('validateListTransactionsParams', () => {
     assert.equal(result.addressSource, 'orders');
   });
 
-  it('accepts addressSource=report-then-orders', () => {
+  it('accepts addressSource=report', () => {
     const result = validateListTransactionsParams({
       postedAfter: '2026-01-01T00:00:00Z',
-      addressSource: 'report-then-orders'
+      addressSource: 'report'
     });
-    assert.equal(result.addressSource, 'report-then-orders');
+    assert.equal(result.addressSource, 'report');
+  });
+
+  it('rejects addressSource=report-then-orders', () => {
+    assert.throws(
+      () =>
+        validateListTransactionsParams({
+          postedAfter: '2026-01-01T00:00:00Z',
+          addressSource: 'report-then-orders'
+        }),
+      /addressSource must be one of/
+    );
   });
 
   it('rejects invalid addressSource', () => {

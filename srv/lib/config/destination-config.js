@@ -94,7 +94,7 @@ export async function loadConfigFromDestination(
       report: {
         reportType: cfg(
           'SP_API_ORDERS_REPORT_TYPE',
-          'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
+          'GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
         ),
         createReportPath: cfg('SP_API_CREATE_REPORT_PATH', '/reports/2021-06-30/reports'),
         reportDocumentPath: cfg(

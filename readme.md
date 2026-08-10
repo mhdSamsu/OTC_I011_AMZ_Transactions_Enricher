@@ -2,10 +2,11 @@
 
 CAP service that calls Amazon SP-API **Finances `listTransactions`**, keeps **Shipment** and **Refund** rows, then attaches **shipping address** (city / stateOrRegion / countryCode) for each transaction’s `ORDER_ID`.
 
-Address enrichment (default: **`orders`** — `getOrder` only):
+Address enrichment (default: **`orders`**):
 
-1. **Orders API v2026-01-01 `getOrder`** (`includedData=RECIPIENT`) — default path  
-2. Optional **Reports API** — when `addressSource` is `report` or `report-then-orders`
+1. **Orders API v2026-01-01 `getOrder`** (`includedData=RECIPIENT`)  
+2. **One** Reports API call (`GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL`) only for order IDs still missing an address  
+3. Optional **`addressSource=report`** — report only (skip getOrder)
 
 ## Endpoint
 
@@ -98,23 +99,35 @@ Per-transaction `shippingAddress.shippingAddressStatus`: `RESOLVED` \| `NOT_APPL
 
 ## How address enrichment works
 
+**Default (`orders`) — optimized:**
+
 ```text
 listTransactions → filter Shipment/Refund → collect ORDER_IDs
         ↓
-buildReportWindow(postedAfter/Before ± lookback/lookahead)
+getOrder (v2026-01-01, includedData=RECIPIENT) per order
         ↓
-createReport → poll getReport → getReportDocument → parse TSV
+collect misses (UNAVAILABLE / ERROR)
+        ↓
+if misses: ONE createReport → poll → download → parse XML
+        ↓
+fill only misses from report (skip report entirely when none)
+```
+
+**Optional (`report`):**
+
+```text
+listTransactions → filter Shipment/Refund → collect ORDER_IDs
+        ↓
+ONE createReport (XML by last update) → parse
         ↓
 Map orderId → { city, stateOrRegion, countryCode }
-        ↓
-missing IDs → getOrder (v2026-01-01, includedData=RECIPIENT)
+(misses stay UNAVAILABLE — no getOrder)
 ```
 
 | `addressSource` | Behaviour |
 | --- | --- |
-| `orders` (default) | `getOrder` only (no report) |
+| `orders` (default) | `getOrder` first; **one** report for remaining misses |
 | `report` | Report only; misses stay `UNAVAILABLE` |
-| `report-then-orders` | Report first; `getOrder` for misses / report failure |
 
 Report windows are padded because Finances uses **posted** time while the orders report uses **last-updated** time. Defaults: lookback **120** minutes, lookahead **15** minutes.
 
@@ -166,7 +179,7 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 
 | Key | Default |
 | --- | --- |
-| `SP_API_ORDERS_REPORT_TYPE` | `GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL` |
+| `SP_API_ORDERS_REPORT_TYPE` | `GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL` |
 | `SP_API_REPORT_POLL_INTERVAL_MS` | `5000` |
 | `SP_API_REPORT_POLL_TIMEOUT_MS` | `300000` |
 | `SP_API_REPORT_LOOKBACK_MINUTES` | `120` |

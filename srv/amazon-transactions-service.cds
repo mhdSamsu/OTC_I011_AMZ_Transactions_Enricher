@@ -196,7 +196,7 @@ service AmazonTransactionsService @(
     timezone               : String,
     /**
      * Shipping address strategy:
-     * orders (default) | report | report-then-orders
+     * orders (default: getOrder then one report for misses) | report
      */
     addressSource          : String
   ) returns ListTransactionsResult;

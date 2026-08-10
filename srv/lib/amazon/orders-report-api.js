@@ -5,15 +5,15 @@ import { TokenBucketRateLimiter } from './rate-limiter.js';
 import { normalizeApiPath } from './api-path.js';
 
 /**
- * Reports API 2021-06-30 — bulk shipping-address lookup via orders flat file.
+ * Reports API 2021-06-30 — bulk shipping-address lookup via orders report.
  *
- * One report (create → poll → download → parse) replaces N getOrder calls.
- * Report type GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL does not
+ * Default report type GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL does not
  * require an RDT; Direct-to-Consumer Shipping (Restricted) role is still required.
+ * Flat-file report type remains supported via SP_API_ORDERS_REPORT_TYPE.
  *
  * @see https://developer-docs.amazon.com/sp-api/docs/report-type-values-order
  */
-const DEFAULT_REPORT_TYPE = 'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL';
+const DEFAULT_REPORT_TYPE = 'GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL';
 const DEFAULT_CREATE_PATH = '/reports/2021-06-30/reports';
 const DEFAULT_DOCUMENT_PATH = '/reports/2021-06-30/documents';
 
@@ -120,7 +120,7 @@ export class OrdersReportApi {
 
     const document = await this.#getReportDocument(report.reportDocumentId);
     const { text, bytes } = await this.#downloadDocument(document);
-    const { addresses, rowCount } = parseOrdersFlatFile(text);
+    const { addresses, rowCount } = parseOrdersReport(text, this.#reportType);
 
     return {
       addresses,
@@ -242,6 +242,90 @@ export class OrdersReportApi {
       bytes: buffer.byteLength
     };
   }
+}
+
+/**
+ * Parse report body based on configured report type (XML default, or flat TSV).
+ * @param {string} text
+ * @param {string} [reportType]
+ */
+export function parseOrdersReport(text, reportType = DEFAULT_REPORT_TYPE) {
+  if (isFlatFileReportType(reportType) || looksLikeFlatFile(text)) {
+    return parseOrdersFlatFile(text);
+  }
+  return parseOrdersXmlFile(text);
+}
+
+function isFlatFileReportType(reportType) {
+  return String(reportType || '').toUpperCase().includes('FLAT_FILE');
+}
+
+function looksLikeFlatFile(text) {
+  const firstLine = String(text || '')
+    .split(/\r?\n/, 1)[0]
+    .toLowerCase();
+  return firstLine.includes('amazon-order-id') && firstLine.includes('\t');
+}
+
+/**
+ * Parses GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL (and similar) XML.
+ * Address fields live under FulfillmentData/Address: City, State, Country.
+ */
+export function parseOrdersXmlFile(text) {
+  const addresses = new Map();
+  if (!text) {
+    return { addresses, rowCount: 0 };
+  }
+
+  const orderBlocks = String(text).match(/<Order\b[\s\S]*?<\/Order>/gi) || [];
+  let rowCount = 0;
+
+  for (const block of orderBlocks) {
+    rowCount += 1;
+    const orderId =
+      xmlTagValue(block, 'AmazonOrderID') || xmlTagValue(block, 'AmazonOrderId');
+    if (!orderId) {
+      continue;
+    }
+
+    const addressSection =
+      xmlTagInner(block, 'Address') || xmlTagInner(block, 'ShippingAddress') || block;
+
+    const address = {
+      city: xmlTagValue(addressSection, 'City'),
+      stateOrRegion:
+        xmlTagValue(addressSection, 'State') ||
+        xmlTagValue(addressSection, 'StateOrRegion'),
+      countryCode:
+        xmlTagValue(addressSection, 'CountryCode') ||
+        xmlTagValue(addressSection, 'Country')
+    };
+
+    const existing = addresses.get(orderId);
+    if (!existing || (!hasAnyValue(existing) && hasAnyValue(address))) {
+      addresses.set(orderId, address);
+    }
+  }
+
+  return { addresses, rowCount };
+}
+
+function xmlTagValue(xml, tagName) {
+  const inner = xmlTagInner(xml, tagName);
+  if (inner === null) {
+    return null;
+  }
+  const value = inner
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+  return value === '' ? null : value;
+}
+
+function xmlTagInner(xml, tagName) {
+  const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)</${tagName}>`, 'i');
+  const match = re.exec(xml);
+  return match ? match[1] : null;
 }
 
 /**

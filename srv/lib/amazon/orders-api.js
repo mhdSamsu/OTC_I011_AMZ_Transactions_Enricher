@@ -1,5 +1,6 @@
 'use strict';
 
+import cds from '@sap/cds';
 import { normalizeApiPath } from './api-path.js';
 
 /**
@@ -11,6 +12,7 @@ import { normalizeApiPath } from './api-path.js';
  * @see https://developer-docs.amazon.com/sp-api/reference/getorder-3
  */
 const DEFAULT_ORDERS_PATH = '/orders/2026-01-01/orders';
+const LOG = cds.log('orders-api');
 
 export class OrdersApi {
   #client;
@@ -29,13 +31,28 @@ export class OrdersApi {
    * Resolve shipping addresses for the given Amazon order IDs (deduplicated).
    *
    * @param {string[]} orderIds
-   * @returns {Promise<Map<string, { status: string, address?: object|null, message?: string|null }>>}
+   * @returns {Promise<{
+   *   addresses: Map<string, { status: string, address?: object|null, message?: string|null }>,
+   *   stats: {
+   *     ordersSuccesses: number,
+   *     ordersErrors: number,
+   *     orders429Count: number,
+   *     ordersSuccessesBeforeFirst429: number|null
+   *   }
+   * }>}
    */
   async getShippingAddressesByOrderIds(orderIds) {
     const uniqueIds = [...new Set((orderIds || []).filter(Boolean))];
-    const result = new Map();
+    const addresses = new Map();
+    const stats = {
+      ordersSuccesses: 0,
+      ordersErrors: 0,
+      orders429Count: 0,
+      ordersSuccessesBeforeFirst429: null
+    };
 
-    for (const orderId of uniqueIds) {
+    for (let i = 0; i < uniqueIds.length; i += 1) {
+      const orderId = uniqueIds[i];
       try {
         const response = await this.#client.get(
           `${this.#ordersPath}/${encodeURIComponent(orderId)}`,
@@ -45,13 +62,31 @@ export class OrdersApi {
         const order = response?.order || response?.payload?.order || null;
         const address = normalizeDeliveryAddress(order?.recipient?.deliveryAddress);
 
-        result.set(orderId, {
+        stats.ordersSuccesses += 1;
+        addresses.set(orderId, {
           status: address ? 'RESOLVED' : 'UNAVAILABLE',
           address,
           message: null
         });
       } catch (error) {
-        result.set(orderId, {
+        stats.ordersErrors += 1;
+        if (isRateLimitError(error)) {
+          stats.orders429Count += 1;
+          if (stats.ordersSuccessesBeforeFirst429 === null) {
+            stats.ordersSuccessesBeforeFirst429 = stats.ordersSuccesses;
+            LOG.warn('Orders getOrder HTTP 429 after retries', {
+              successesBeforeFirst429: stats.ordersSuccessesBeforeFirst429,
+              ordersSuccesses: stats.ordersSuccesses,
+              ordersErrors: stats.ordersErrors,
+              orders429Count: stats.orders429Count,
+              callIndex: i + 1,
+              remainingOrders: uniqueIds.length - i - 1,
+              orderIdCount: uniqueIds.length,
+              rateLimit: error.rateLimit || null
+            });
+          }
+        }
+        addresses.set(orderId, {
           status: 'ERROR',
           address: null,
           message: sanitizeOrderError(error)
@@ -59,8 +94,22 @@ export class OrdersApi {
       }
     }
 
-    return result;
+    if (stats.orders429Count > 0) {
+      LOG.info('Orders getOrder batch rate-limit summary', {
+        successesBeforeFirst429: stats.ordersSuccessesBeforeFirst429,
+        ordersSuccesses: stats.ordersSuccesses,
+        ordersErrors: stats.ordersErrors,
+        orders429Count: stats.orders429Count,
+        orderIdCount: uniqueIds.length
+      });
+    }
+
+    return { addresses, stats };
   }
+}
+
+function isRateLimitError(error) {
+  return error?.statusCode === 429 || error?.code === 'SP_API_RATE_LIMIT';
 }
 
 /**
@@ -90,7 +139,7 @@ function sanitizeOrderError(error) {
   if (error?.statusCode === 404) {
     return 'Order not found.';
   }
-  if (error?.statusCode === 429 || error?.code === 'SP_API_RATE_LIMIT') {
+  if (isRateLimitError(error)) {
     return 'Orders API rate limit exceeded (HTTP 429). Retries exhausted; retry later.';
   }
   return 'Unable to resolve shipping address for this order.';

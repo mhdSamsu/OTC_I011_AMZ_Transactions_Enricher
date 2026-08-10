@@ -27,7 +27,7 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
     };
 
     const api = new OrdersApi(client);
-    const map = await api.getShippingAddressesByOrderIds([
+    const { addresses: map, stats } = await api.getShippingAddressesByOrderIds([
       'A-ORDER-1',
       'B-ORDER-2',
       'A-ORDER-1'
@@ -43,6 +43,9 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
       countryCode: 'US'
     });
     assert.equal(map.get('B-ORDER-2').status, 'RESOLVED');
+    assert.equal(stats.ordersSuccesses, 2);
+    assert.equal(stats.orders429Count, 0);
+    assert.equal(stats.ordersSuccessesBeforeFirst429, null);
   });
 
   it('marks order UNAVAILABLE when recipient address is missing', async () => {
@@ -54,7 +57,7 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
 
     const api = new OrdersApi(client);
 
-    const map = await api.getShippingAddressesByOrderIds(['111-2222222-3333333']);
+    const { addresses: map } = await api.getShippingAddressesByOrderIds(['111-2222222-3333333']);
     assert.equal(map.get('111-2222222-3333333').status, 'UNAVAILABLE');
     assert.equal(map.get('111-2222222-3333333').address, null);
   });
@@ -71,9 +74,51 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
 
     const api = new OrdersApi(client);
 
-    const map = await api.getShippingAddressesByOrderIds(['111-2222222-3333333']);
+    const { addresses: map, stats } = await api.getShippingAddressesByOrderIds([
+      '111-2222222-3333333'
+    ]);
     assert.equal(map.get('111-2222222-3333333').status, 'ERROR');
     assert.match(map.get('111-2222222-3333333').message, /rate limit/i);
+    assert.equal(stats.ordersSuccesses, 0);
+    assert.equal(stats.orders429Count, 1);
+    assert.equal(stats.ordersSuccessesBeforeFirst429, 0);
+  });
+
+  it('counts successful getOrder calls before the first 429', async () => {
+    let calls = 0;
+    const client = {
+      async get() {
+        calls += 1;
+        if (calls <= 3) {
+          return {
+            order: {
+              orderId: `ok-${calls}`,
+              recipient: { deliveryAddress: { city: 'Seattle', countryCode: 'US' } }
+            }
+          };
+        }
+        throw Object.assign(new Error('throttled'), {
+          statusCode: 429,
+          code: 'SP_API_RATE_LIMIT',
+          rateLimit: '0.5'
+        });
+      }
+    };
+
+    const api = new OrdersApi(client);
+    const { addresses, stats } = await api.getShippingAddressesByOrderIds([
+      'o-1',
+      'o-2',
+      'o-3',
+      'o-4',
+      'o-5'
+    ]);
+
+    assert.equal(addresses.get('o-3').status, 'RESOLVED');
+    assert.equal(addresses.get('o-4').status, 'ERROR');
+    assert.equal(stats.ordersSuccesses, 3);
+    assert.equal(stats.orders429Count, 2);
+    assert.equal(stats.ordersSuccessesBeforeFirst429, 3);
   });
 
   it('URL-encodes order ids in the path', async () => {
