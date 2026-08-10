@@ -8,6 +8,8 @@ Address enrichment (default: **`orders`**):
 2. **One** Reports API call (`GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL`) only for order IDs still missing an address  
 3. Optional **`addressSource=report`** — report only (skip getOrder)
 
+![AMZ Transactions Enricher — Architecture](docs/amz-transactions-enricher-architecture.png)
+
 ## Endpoint
 
 ```
@@ -49,7 +51,7 @@ When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
 **Response format**
 
 - Default / `Accept: application/json` → JSON  
-- `Accept: application/xml` (or `?$format=xml`) → XML  
+- `Accept: application/xml` (or `?$format=xml`) → XML with root element **`ListTransactionsResult`** (both list and missing-transaction operations)
 
 **Response shape** — Shipment/Refund rows split by Amazon `transactionStatus`:
 
@@ -129,9 +131,18 @@ Map orderId → { city, stateOrRegion, countryCode }
 | `orders` (default) | `getOrder` first; **one** report for remaining misses |
 | `report` | Report only; misses stay `UNAVAILABLE` |
 
-Report windows are padded because Finances uses **posted** time while the orders report uses **last-updated** time. Defaults: lookback **120** minutes, lookahead **15** minutes.
+Report type default: **`GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL`** (City / State / Country under `FulfillmentData/Address`). Flat-file remains available via `SP_API_ORDERS_REPORT_TYPE=GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL`.
 
-Watch CF / local logs for `address resolution` (`reportHits`, `ordersCalls`, `reportMs`, `ordersMs`) to tune lookback.
+Report windows are padded because Finances uses **posted** time while the orders report uses **last-updated** time. Defaults: lookback **120** minutes, lookahead **15** minutes. Fallback needs `postedAfter` + `marketplaceId`; if the report fails in `orders` mode, getOrder results are kept (`UNAVAILABLE` / `ERROR`).
+
+**Ops logs** (completion / metrics — no order ID lists):
+
+| Field | Meaning |
+| --- | --- |
+| `ordersCalls` / `ordersSuccesses` / `ordersErrors` | getOrder volume |
+| `orders429Count` / `ordersSuccessesBeforeFirst429` | Throttle signal (quota tuning) |
+| `reportFallback` / `reportFallbackCandidates` / `reportHits` | Whether the one XML report ran and how many misses it filled |
+| `reportMs` / `ordersMs` | Timing for lookback / CPI timeout planning |
 
 ## BTP Destination (credentials)
 
@@ -233,13 +244,18 @@ Ensure destinations **`Amazon_SP_API`** and **`S425_ODATA`** exist in the subacc
 
 Deploy binds **Destination**, **Connectivity** (for OnPremise S/4), **XSUAA**, and **Application Logging**. Health check: `GET /health` → `{ "status": "UP" }`.
 
-For long windows, align CPI HTTP Receiver timeout with realistic `processTime` (report up to `SP_API_REPORT_POLL_TIMEOUT_MS`, default 5 min; leftover `getOrder` calls retry on failure with backoff). Prefer windows under a few hours; stagger US/CA jobs so they do not overlap.
+For long windows, align CPI HTTP Receiver timeout with realistic `processTime`:
+
+- `getOrder` per unique order (Amazon default ~0.5 rps / burst ~30; retries on 429/5xx)  
+- plus **at most one** report poll (up to `SP_API_REPORT_POLL_TIMEOUT_MS`, default 5 min) when addresses are still missing  
+
+Prefer windows under a few hours; stagger US/CA jobs so they do not overlap. Keep **`instances: 1`**.
 
 ## Amazon prerequisites
 
 - Finances API access for `listTransactions`  
-- **Reports API** for the orders flat-file report  
 - **Orders API v2026-01-01** + **Direct-to-Consumer Shipping (Restricted)** role for recipient / shipping fields  
+- **Reports API** for `GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL` (default address fallback / `addressSource=report`)  
 - App authorized with a seller refresh token  
 
 RDT is **not** required for the `_GENERAL` report type or Orders v2026-01-01 (role-based PII).
