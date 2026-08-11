@@ -4,6 +4,7 @@
  * Composition root for listTransactions + shipping-address enrichment,
  * and for S/4HANA missing-transaction detection (delay / catch-up posting).
  */
+import cds from '@sap/cds';
 import { getConfig } from '../config/config.js';
 import { getS4Config } from '../s4/s4-config.js';
 import { LwaTokenManager } from '../amazon/lwa-token-manager.js';
@@ -28,6 +29,8 @@ import {
   filterMissingTransactions
 } from '../s4/s4-sales-order-match.js';
 import { formatTimestamp, resolveTimezone } from './timezone.js';
+
+const LOG = cds.log('amazon-transactions');
 
 /** Process-wide service graph (destination config + SP-API / S4 clients). */
 let shared;
@@ -125,18 +128,25 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
     postedBefore: params.postedBefore ? formatTimestamp(params.postedBefore, timeZone) : null
   };
 
+  let stepStartMs = Date.now();
   const { transactions: allTransactions } =
     await financesApi.listAllTransactions(params);
 
   let transactions = allTransactions.filter(isShipmentOrRefund);
+  logStepCompleted('Pull Transactions', stepStartMs, timeZone, {
+    financesTransactions: allTransactions.length,
+    shipmentRefundCount: transactions.length
+  });
+
   let s4Metrics = null;
 
   if (missingOnly) {
+    stepStartMs = Date.now();
     const shipmentRefs = collectShipmentCustomerReferences(transactions);
-    const refundLookup = collectRefundLookupKeys(transactions);
+    const refundIds = collectRefundLookupKeys(transactions);
     const [salesOrders, creditMemos] = await Promise.all([
       s4SalesOrderApi.findByCustomerReferences(shipmentRefs),
-      s4CreditMemoApi.findByCustomerReferences(refundLookup)
+      s4CreditMemoApi.findByCustomerReferences(refundIds)
     ]);
     const beforeCount = transactions.length;
     transactions = filterMissingTransactions(
@@ -146,17 +156,18 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
     );
     s4Metrics = {
       s4ShipmentRefs: shipmentRefs.length,
-      s4RefundRefs:
-        refundLookup.refundIds.length + refundLookup.assignmentRefs.length,
+      s4RefundRefs: refundIds.length,
       s4SalesOrders: salesOrders.length,
       s4CreditMemos: creditMemos.length,
       amzShipmentRefunds: beforeCount,
       missingCount: transactions.length
     };
+    logStepCompleted('Match S/4', stepStartMs, timeZone, s4Metrics);
   }
 
   const orderIds = transactions.map(extractAmazonOrderId).filter(Boolean);
 
+  stepStartMs = Date.now();
   const { addresses: addressByOrderId, metrics } = await addressResolver.resolve(
     orderIds,
     {
@@ -166,6 +177,20 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
       source: params.addressSource
     }
   );
+  logStepCompleted('Resolve Address', stepStartMs, timeZone, {
+    orderIdCount: orderIds.length,
+    addressSource: metrics.source,
+    ordersCalls: metrics.ordersCalls,
+    ordersSuccesses: metrics.ordersSuccesses,
+    ordersErrors: metrics.ordersErrors,
+    orders429Count: metrics.orders429Count,
+    ordersMs: metrics.ordersMs,
+    reportUsed: metrics.reportUsed,
+    reportFallback: metrics.reportFallback,
+    reportHits: metrics.reportHits,
+    reportMs: metrics.reportMs,
+    reportError: metrics.reportError
+  });
 
   if (typeof options.onMetrics === 'function') {
     options.onMetrics({
@@ -175,8 +200,14 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
     });
   }
 
+  stepStartMs = Date.now();
   const enriched = enrichTransactions(transactions, addressByOrderId, timeZone);
   const { deferred, released } = partitionByTransactionStatus(enriched);
+  logStepCompleted('Combine Address', stepStartMs, timeZone, {
+    enrichedCount: enriched.length,
+    deferredCount: deferred.length,
+    releasedCount: released.length
+  });
 
   const processEndMs = Date.now();
 
@@ -194,4 +225,23 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
     processEnd: formatTimestamp(processEndMs, timeZone),
     processTime: `${processEndMs - processStartMs}ms`
   };
+}
+
+/**
+ * Ops log after each pipeline stage finishes (counts + elapsed time).
+ * @param {string} step
+ * @param {number} startedAtMs
+ * @param {string|null} timeZone
+ * @param {object} [fields]
+ */
+function logStepCompleted(step, startedAtMs, timeZone, fields = {}) {
+  const endedAtMs = Date.now();
+  const elapsedMs = endedAtMs - startedAtMs;
+  LOG.info(`${step} completed`, {
+    ...fields,
+    stepStart: formatTimestamp(startedAtMs, timeZone),
+    stepEnd: formatTimestamp(endedAtMs, timeZone),
+    elapsedMs,
+    duration: `${elapsedMs}ms`
+  });
 }

@@ -38,7 +38,6 @@ async function handleList(req, operationName, runner) {
     const result = await runner(params, {
       onMetrics: (metrics) => {
         addressMetrics = metrics;
-        LOG.info(`${operationName} metrics`, sanitizeMetricsForLog(metrics));
       }
     });
 

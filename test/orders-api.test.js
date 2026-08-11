@@ -62,6 +62,26 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
     assert.equal(map.get('111-2222222-3333333').address, null);
   });
 
+  it('marks order UNAVAILABLE when getOrder returns 404', async () => {
+    const client = {
+      async get() {
+        throw Object.assign(new Error('not found'), {
+          statusCode: 404,
+          code: 'SP_API_ERROR'
+        });
+      }
+    };
+
+    const api = new OrdersApi(client);
+    const { addresses: map, stats } = await api.getShippingAddressesByOrderIds([
+      '111-2222222-3333333'
+    ]);
+    assert.equal(map.get('111-2222222-3333333').status, 'UNAVAILABLE');
+    assert.equal(map.get('111-2222222-3333333').address, null);
+    assert.equal(map.get('111-2222222-3333333').message, null);
+    assert.equal(stats.ordersErrors, 0);
+  });
+
   it('marks order ERROR when getOrder returns 429 after retries', async () => {
     const client = {
       async get() {
@@ -256,6 +276,112 @@ describe('SpApiClient shared AMZ retry', () => {
       await client.get('/finances/2024-06-19/transactions');
       assert.equal(attempt, 2);
       assert.ok(sleeps.some((ms) => ms >= 2000 && ms < 4000));
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
+  it('honors fixed retryWaitMs and ignores Retry-After', async () => {
+    let attempt = 0;
+    const sleeps = [];
+    const originalSetTimeout = globalThis.setTimeout;
+
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof fn === 'function' && ms >= 1000) {
+        sleeps.push(ms);
+        return originalSetTimeout(fn, 0, ...args);
+      }
+      return originalSetTimeout(fn, ms, ...args);
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: {
+            get: (name) => (String(name).toLowerCase() === 'retry-after' ? '1' : null)
+          },
+          async text() {
+            return '{}';
+          }
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        async text() {
+          return JSON.stringify({ order: { orderId: 'ok' } });
+        }
+      };
+    };
+
+    try {
+      const client = new SpApiClient({
+        endpoint: 'https://example.invalid',
+        userAgent: 'test',
+        tokenManager: { async getAccessToken() { return 't'; } },
+        timeoutMs: 100
+      });
+      await client.get('/orders/2026-01-01/orders/x', { retryWaitMs: 60_000 });
+      assert.equal(attempt, 2);
+      assert.deepEqual(sleeps, [60_000]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
+  it('logs every 429 before retry with optional successesBefore429 context', async () => {
+    let attempt = 0;
+    const originalSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof fn === 'function' && ms >= 50) {
+        return originalSetTimeout(fn, 0, ...args);
+      }
+      return originalSetTimeout(fn, ms, ...args);
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      attempt += 1;
+      if (attempt <= 2) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: () => null },
+          async text() {
+            return '{}';
+          }
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        async text() {
+          return JSON.stringify({ order: { orderId: 'ok' } });
+        }
+      };
+    };
+
+    try {
+      const client = new SpApiClient({
+        endpoint: 'https://example.invalid',
+        userAgent: 'test',
+        tokenManager: { async getAccessToken() { return 't'; } },
+        timeoutMs: 100
+      });
+      const data = await client.get('/orders/2026-01-01/orders/x', {
+        retryWaitMs: 60_000,
+        retryLogContext: () => ({ successesBefore429: 12 })
+      });
+      assert.equal(data.order.orderId, 'ok');
+      assert.equal(attempt, 3);
     } finally {
       globalThis.fetch = originalFetch;
       globalThis.setTimeout = originalSetTimeout;

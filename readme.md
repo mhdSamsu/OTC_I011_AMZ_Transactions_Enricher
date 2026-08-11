@@ -36,7 +36,7 @@ GET /odata/v4/amazon-transactions/listMissingTransactionsWithShippingAddress(
 | Amazon type | Match to S/4 |
 | --- | --- |
 | Shipment | Sales Order Customer Reference (`PurchaseOrderByCustomer`) = `{OrderID}-{ShipmentID}` |
-| Refund | Credit Memo Request: `PurchaseOrderByCustomer` = `REFUND_ID` **or** (`Material` matches SKU **and** `AssignmentReference` = `OrderID` without hyphens). Amazon SKU with >1 `-` drops last `-<segment>` before Material compare. |
+| Refund | Credit Memo Request: `PurchaseOrderByCustomer` = `REFUND_ID` |
 
 Requires BTP destination **`S425_ODATA`** (or `S4_DESTINATION`). S/4 OData is called with the **SAP Cloud SDK HTTP client** (Connectivity-aware) using OData V2 **`$batch`**. OnPremise destinations need Cloud Connector + the app’s Connectivity binding.
 
@@ -97,7 +97,16 @@ When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
 
 `DEFERRED_RELEASED` is ignored (not returned). Request `transactionStatus` accepts only `DEFERRED` or `RELEASED`.
 
-Per-transaction `shippingAddress.shippingAddressStatus`: `RESOLVED` \| `NOT_APPLICABLE` \| `UNAVAILABLE` \| `ERROR`.
+Per-transaction `shippingAddress.shippingAddressStatus`:
+
+| Status | Meaning |
+| --- | --- |
+| `RESOLVED` | City / stateOrRegion / countryCode filled |
+| `NOT_APPLICABLE` | Transaction has no `ORDER_ID` |
+| `UNAVAILABLE` | No address yet — includes getOrder with empty recipient, **HTTP 404 (order not found)**, and report misses |
+| `ERROR` | getOrder failed after retries (e.g. **429**, 403, network) — not used for 404 |
+
+`UNAVAILABLE` and `ERROR` both participate in the default **one XML report** fallback when `addressSource=orders`.
 
 ## How address enrichment works
 
@@ -107,6 +116,7 @@ Per-transaction `shippingAddress.shippingAddressStatus`: `RESOLVED` \| `NOT_APPL
 listTransactions → filter Shipment/Refund → collect ORDER_IDs
         ↓
 getOrder (v2026-01-01, includedData=RECIPIENT) per order
+  (404 → UNAVAILABLE; empty recipient → UNAVAILABLE; 429/other → ERROR)
         ↓
 collect misses (UNAVAILABLE / ERROR)
         ↓
@@ -135,12 +145,24 @@ Report type default: **`GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL`** (City 
 
 Report windows are padded because Finances uses **posted** time while the orders report uses **last-updated** time. Defaults: lookback **120** minutes, lookahead **15** minutes. Fallback needs `postedAfter` + `marketplaceId`; if the report fails in `orders` mode, getOrder results are kept (`UNAVAILABLE` / `ERROR`).
 
-**Ops logs** (completion / metrics — no order ID lists):
+**Ops logs** (step + completion — no order ID lists):
+
+Each request logs timed stages, then a final summary:
+
+| Log | Meaning |
+| --- | --- |
+| `Pull Transactions completed` | Finances pull + Shipment/Refund filter (`duration` / `elapsedMs`) |
+| `Match S/4 completed` | Only for `listMissing…` (S/4 lookup + missing filter) |
+| `Resolve Address completed` | getOrder / report address resolution |
+| `Combine Address completed` | Join addresses onto txs + DEFERRED/RELEASED split |
+| `list… completed` | End-to-end totals (`processStart` / `processEnd` / `processTime`) |
 
 | Field | Meaning |
 | --- | --- |
-| `ordersCalls` / `ordersSuccesses` / `ordersErrors` | getOrder volume |
+| `ordersCalls` / `ordersSuccesses` / `ordersErrors` | getOrder volume (`ordersErrors` excludes HTTP 404 → `UNAVAILABLE`) |
 | `orders429Count` / `ordersSuccessesBeforeFirst429` | Throttle signal (quota tuning) |
+| `SP-API HTTP 429 received — will retry` | **Every** 429 before wait/retry (`attempt`, `waitMs`; Orders also logs `successesBefore429`) |
+| `Orders getOrder HTTP 429 after retries` | First order whose getOrder still 429 after all retries |
 | `reportFallback` / `reportFallbackCandidates` / `reportHits` | Whether the one XML report ran and how many misses it filled |
 | `reportMs` / `ordersMs` | Timing for lookback / CPI timeout planning |
 
@@ -201,12 +223,12 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 
 | Key | Default |
 | --- | --- |
-| `SP_API_MAX_RETRIES` | `3` (retry only after failure: 429 / 5xx / network; honors `Retry-After`) |
+| `SP_API_MAX_RETRIES` | `3` (retry only after failure: 429 / 5xx / network; Finances/Reports honor `Retry-After`; Orders getOrder always waits **1 minute** between retries) |
 | `SP_API_TIMEOUT_MS` | `30000` |
 | `SP_API_USER_AGENT` | `OTC_I011_AMZ_Transactions_Enricher/1.0 (...)` |
 | `SP_API_MAX_TRANSACTION_PAGES` | `500` |
 
-All Amazon SP-API calls share this client. Success never retries; on throttling/errors the client waits and retries up to `SP_API_MAX_RETRIES`.
+All Amazon SP-API calls share this client. Success never retries; on throttling/errors the client waits and retries up to `SP_API_MAX_RETRIES`. Orders `getOrder` always uses a fixed **60s** retry wait (ignores `Retry-After` / exponential backoff).
 
 Keep **`instances: 1`** in `mta.yaml`. Concurrent enrichments share the same Amazon quota.
 
@@ -225,7 +247,7 @@ Example local `destinations` value (single line):
 [{"name":"Amazon_SP_API","url":"https://sellingpartnerapi-na.amazon.com","authentication":"BasicAuthentication","username":"amzn1.application-oa2-client.xxxxxxxx","password":"xxxxxxxx","REFRESH_TOKEN":"Atzr|xxxxxxxx","REGION":"NA"},{"name":"S425_ODATA","url":"https://your-s4-host.example.com:44300","authentication":"BasicAuthentication","username":"S4_API_USER","password":"S4_API_PASSWORD","TrustAll":"true","sap-client":"100"}]
 ```
 
-For refund matching, Cloud SDK `$batch`-reads Credit Memo Requests at `S4_CREDIT_MEMO_PATH` (`A_CreditMemoRequest` + `$expand=to_Item`), filtering by `PurchaseOrderByCustomer` (`REFUND_ID`) **or** `AssignmentReference` (OrderID without hyphens).
+For refund matching, Cloud SDK `$batch`-reads Credit Memo Requests at `S4_CREDIT_MEMO_PATH` (`A_CreditMemoRequest`), filtering by `PurchaseOrderByCustomer` (`REFUND_ID`).
 
 ```bash
 npm test

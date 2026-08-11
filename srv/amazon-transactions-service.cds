@@ -11,9 +11,10 @@ service AmazonTransactionsService @(
 ) {
 
   /**
-   * Shipping enrichment from Reports flat file (ship-city/state/country)
-   * and/or Orders getOrder + RECIPIENT. Role-based PII; RDT not required
-   * for the _GENERAL report type or Orders v2026-01-01.
+   * Shipping enrichment from Orders getOrder (RECIPIENT) and/or Reports
+   * GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL. Role-based PII; RDT not
+   * required for the _GENERAL report type or Orders v2026-01-01.
+   * Status: RESOLVED | NOT_APPLICABLE | UNAVAILABLE (incl. HTTP 404) | ERROR.
    */
   type ShippingAddress {
     orderId                 : String;
@@ -208,9 +209,7 @@ service AmazonTransactionsService @(
    *
    * Match rules:
    *   Shipment — Customer Reference = OrderID-ShipmentID (Sales Order)
-   *   Refund   — PurchaseOrderByCustomer = REFUND_ID
-   *              OR (Material = SKU AND AssignmentReference = OrderID without hyphens)
-   *              (Amazon SKU: if >1 hyphen, strip last -<segment> before Material compare)
+   *   Refund   — PurchaseOrderByCustomer = REFUND_ID (Credit Memo Request)
    *
    * Requires scope AmazonTransactions.S4Reconcile.Read (S/4 OData via destination).
    */

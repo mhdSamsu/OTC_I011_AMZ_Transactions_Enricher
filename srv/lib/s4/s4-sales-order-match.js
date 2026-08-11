@@ -6,15 +6,12 @@
  * Shipment source: Sales Order
  * Refund source:   Credit Memo Request
  *
- * Refund is posted when either:
- *   PurchaseOrderByCustomer = REFUND_ID
- *   OR (Material matches SKU AND AssignmentReference = OrderID without hyphens)
+ * Refund is posted when PurchaseOrderByCustomer = REFUND_ID.
  */
 
 import {
   extractAmazonOrderId,
   extractRelatedIdentifier,
-  extractTransactionSkus,
   isShipmentOrRefund
 } from '../enrich/enrich-transactions.js';
 
@@ -51,12 +48,11 @@ export function collectShipmentCustomerReferences(transactions) {
 }
 
 /**
- * Refund lookup keys for Credit Memo Request $filter.
- * @returns {{ refundIds: string[], assignmentRefs: string[] }}
+ * Refund IDs for Credit Memo Request $filter (PurchaseOrderByCustomer).
+ * @returns {string[]}
  */
 export function collectRefundLookupKeys(transactions) {
   const refundIds = new Set();
-  const assignmentRefs = new Set();
   for (const tx of transactions || []) {
     const type = String(tx?.transactionType || '').toUpperCase();
     if (type !== 'REFUND') {
@@ -66,32 +62,14 @@ export function collectRefundLookupKeys(transactions) {
     if (refundId) {
       refundIds.add(refundId);
     }
-    const orderId = extractAmazonOrderId(tx);
-    const assignment = normalizeOrderIdForAssignment(orderId);
-    if (assignment) {
-      assignmentRefs.add(assignment);
-    }
   }
-  return {
-    refundIds: [...refundIds],
-    assignmentRefs: [...assignmentRefs]
-  };
-}
-
-/**
- * OrderID with hyphens removed (AssignmentReference form).
- * e.g. `112-2766703-1949010` → `11227667031949010`
- * @param {unknown} orderId
- * @returns {string}
- */
-export function normalizeOrderIdForAssignment(orderId) {
-  return String(orderId ?? '').replace(/-/g, '').trim();
+  return [...refundIds];
 }
 
 /**
  * @param {object} transaction — Amazon Finances transaction
  * @param {Array<{ customerReference: string }>} salesOrders
- * @param {Array<{ customerReference?: string, assignmentReference?: string, materials?: string[] }>} creditMemos
+ * @param {Array<{ customerReference?: string }>} creditMemos
  * @returns {boolean}
  */
 export function isTransactionPostedInS4(
@@ -115,37 +93,12 @@ export function isTransactionPostedInS4(
 
   if (type === 'REFUND') {
     const refundId = extractRelatedIdentifier(transaction, 'REFUND_ID');
-    const orderId = extractAmazonOrderId(transaction);
-    const assignmentKey = normalizeOrderIdForAssignment(orderId);
-    const skus = extractTransactionSkus(transaction).map(
-      normalizeAmzSkuForMaterialMatch
-    );
-    const skuSet = new Set(
-      skus.map((s) => s.toUpperCase()).filter(Boolean)
-    );
-
-    if (!refundId && !assignmentKey) {
+    if (!refundId) {
       return false;
     }
-
-    return refundRows.some((cm) => {
-      // PurchaseOrderByCustomer eq REFUND_ID
-      if (
-        refundId &&
-        normalizeRef(cm.customerReference) === normalizeRef(refundId)
-      ) {
-        return true;
-      }
-      // Material eq SKU and AssignmentReference eq OrderID-without-hyphens
-      if (
-        assignmentKey &&
-        normalizeRef(cm.assignmentReference) === assignmentKey &&
-        materialsOverlap(skuSet, cm.materials || [])
-      ) {
-        return true;
-      }
-      return false;
-    });
+    return refundRows.some(
+      (cm) => normalizeRef(cm.customerReference) === normalizeRef(refundId)
+    );
   }
 
   return false;
@@ -169,39 +122,4 @@ export function filterMissingTransactions(
 
 function normalizeRef(value) {
   return String(value ?? '').trim();
-}
-
-/**
- * Normalize Amazon SKU before Material comparison.
- * If the SKU has more than one hyphen, strip the last `-<segment>`.
- * Groovy equivalent:
- *   (amzSKU =~ /-/).count > 1 ? amzSKU.replaceFirst(/-[^-]*$/, "") : amzSKU
- *
- * @param {unknown} amzSku
- * @returns {string}
- */
-export function normalizeAmzSkuForMaterialMatch(amzSku) {
-  const sku = String(amzSku ?? '').trim();
-  if (!sku) {
-    return sku;
-  }
-  const hyphenCount = (sku.match(/-/g) || []).length;
-  if (hyphenCount > 1) {
-    return sku.replace(/-[^-]*$/, '');
-  }
-  return sku;
-}
-
-/** True when any Amazon SKU appears in the credit-memo Material list. */
-function materialsOverlap(skuSet, materials) {
-  if (!skuSet || skuSet.size === 0) {
-    return false;
-  }
-  for (const raw of materials || []) {
-    const key = String(raw ?? '').trim().toUpperCase();
-    if (key && skuSet.has(key)) {
-      return true;
-    }
-  }
-  return false;
 }

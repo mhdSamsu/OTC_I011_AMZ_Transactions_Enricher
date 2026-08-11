@@ -7,11 +7,15 @@ import { normalizeApiPath } from './api-path.js';
  * Orders API v2026-01-01 — per-order shipping address lookup.
  *
  * Uses getOrder with includedData=RECIPIENT (role-based PII; RDT not required).
- * Retries use the shared SpApiClient (failure-only: 429 / 5xx / network).
+ * Retries use the shared SpApiClient (failure-only: 429 / 5xx / network)
+ * with a fixed 1-minute wait between attempts (ignores Retry-After / exponential).
+ * HTTP 404 (order not found) → shippingAddressStatus UNAVAILABLE (not ERROR).
  *
  * @see https://developer-docs.amazon.com/sp-api/reference/getorder-3
  */
 const DEFAULT_ORDERS_PATH = '/orders/2026-01-01/orders';
+/** Fixed wait between getOrder retries (429 / 5xx / network). */
+const ORDERS_RETRY_WAIT_MS = 60_000;
 const LOG = cds.log('orders-api');
 
 export class OrdersApi {
@@ -56,7 +60,16 @@ export class OrdersApi {
       try {
         const response = await this.#client.get(
           `${this.#ordersPath}/${encodeURIComponent(orderId)}`,
-          { query: { includedData: ['RECIPIENT'] } }
+          {
+            query: { includedData: ['RECIPIENT'] },
+            retryWaitMs: ORDERS_RETRY_WAIT_MS,
+            retryLogContext: () => ({
+              successesBefore429: stats.ordersSuccesses,
+              callIndex: i + 1,
+              remainingOrders: uniqueIds.length - i - 1,
+              orderIdCount: uniqueIds.length
+            })
+          }
         );
 
         const order = response?.order || response?.payload?.order || null;
@@ -69,6 +82,16 @@ export class OrdersApi {
           message: null
         });
       } catch (error) {
+        if (error?.statusCode === 404) {
+          // Not found is not an enrichment failure — treat like missing address.
+          addresses.set(orderId, {
+            status: 'UNAVAILABLE',
+            address: null,
+            message: null
+          });
+          continue;
+        }
+
         stats.ordersErrors += 1;
         if (isRateLimitError(error)) {
           stats.orders429Count += 1;
@@ -135,9 +158,6 @@ function normalizeDeliveryAddress(raw) {
 function sanitizeOrderError(error) {
   if (error?.statusCode === 403) {
     return 'Access denied — ensure Direct-to-Consumer Shipping (Restricted) role is granted.';
-  }
-  if (error?.statusCode === 404) {
-    return 'Order not found.';
   }
   if (isRateLimitError(error)) {
     return 'Orders API rate limit exceeded (HTTP 429). Retries exhausted; retry later.';
