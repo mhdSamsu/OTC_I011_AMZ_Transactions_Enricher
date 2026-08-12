@@ -10,7 +10,9 @@ const LOG = cds.log('amazon-transactions');
 
 /**
  * CAP adapter for AmazonTransactionsService.
- * Auth: CDS @requires + XSUAA. Business logic lives under srv/lib/.
+ * Thin handler: validate auth is CDS/XSUAA; business logic is in
+ * srv/lib/enrich/transaction-enricher.js (composition root).
+ * Completion logs include address + S/4 metrics from onMetrics.
  */
 export default class AmazonTransactionsService extends cds.ApplicationService {
   async init() {
@@ -38,7 +40,6 @@ async function handleList(req, operationName, runner) {
     const result = await runner(params, {
       onMetrics: (metrics) => {
         addressMetrics = metrics;
-        LOG.info(`${operationName} metrics`, sanitizeMetricsForLog(metrics));
       }
     });
 
@@ -59,9 +60,17 @@ async function handleList(req, operationName, runner) {
       processTime: result.processTime,
       timezone: result.timezone,
       addressSource: addressMetrics?.source,
+      responseDetail: addressMetrics?.responseDetail,
       addressReportUsed: addressMetrics?.reportUsed,
+      addressReportFallback: addressMetrics?.reportFallback,
+      addressReportFallbackCandidates: addressMetrics?.reportFallbackCandidates,
       addressReportHits: addressMetrics?.reportHits,
       addressOrdersCalls: addressMetrics?.ordersCalls,
+      addressOrdersSuccesses: addressMetrics?.ordersSuccesses,
+      addressOrdersErrors: addressMetrics?.ordersErrors,
+      addressOrders429Count: addressMetrics?.orders429Count,
+      addressOrdersSuccessesBeforeFirst429:
+        addressMetrics?.ordersSuccessesBeforeFirst429,
       s4ShipmentRefs: addressMetrics?.s4ShipmentRefs,
       s4RefundRefs: addressMetrics?.s4RefundRefs,
       s4SalesOrders: addressMetrics?.s4SalesOrders,
@@ -124,7 +133,8 @@ export function requestParamsForLog(params = {}) {
     relatedIdentifierName,
     relatedIdentifierValue,
     timezone,
-    addressSource
+    addressSource,
+    responseDetail
   } = params;
   return Object.fromEntries(
     Object.entries({
@@ -135,7 +145,8 @@ export function requestParamsForLog(params = {}) {
       relatedIdentifierName,
       relatedIdentifierValue,
       timezone,
-      addressSource
+      addressSource,
+      responseDetail
     }).filter(([, v]) => v !== undefined && v !== null && v !== '')
   );
 }

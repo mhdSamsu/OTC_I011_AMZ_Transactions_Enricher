@@ -88,13 +88,20 @@ export async function loadConfigFromDestination(
         'SP_API_FINANCES_TRANSACTIONS_PATH',
         '/finances/2024-06-19/transactions'
       ),
+      // Proactive getOrder cool-down: pause after N calls, wait ordersRetryWaitMs.
+      // Real exhausted 429 resets the N-counter (see OrdersApi).
+      maxOrdersCallsBeforeWait: Number(
+        cfg('SP_API_ORDERS_MAX_CALLS_BEFORE_WAIT', '800')
+      ),
+      // Fixed wait for getOrder retries and for the max-calls pause (ms).
+      ordersRetryWaitMs: Number(cfg('SP_API_ORDERS_RETRY_WAIT_MS', '60000')),
       maxRetries: Number(cfg('SP_API_MAX_RETRIES', '3')),
       requestTimeoutMs: Number(cfg('SP_API_TIMEOUT_MS', '30000')),
       maxTransactionPages: Number(cfg('SP_API_MAX_TRANSACTION_PAGES', '500')),
       report: {
         reportType: cfg(
           'SP_API_ORDERS_REPORT_TYPE',
-          'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
+          'GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
         ),
         createReportPath: cfg('SP_API_CREATE_REPORT_PATH', '/reports/2021-06-30/reports'),
         reportDocumentPath: cfg(
@@ -108,6 +115,9 @@ export async function loadConfigFromDestination(
         pollIntervalMs: Number(cfg('SP_API_REPORT_POLL_INTERVAL_MS', '5000')),
         pollTimeoutMs: Number(cfg('SP_API_REPORT_POLL_TIMEOUT_MS', '300000')),
         maxDocumentBytes: Number(cfg('SP_API_REPORT_MAX_BYTES', String(64 * 1024 * 1024))),
+        maxDecompressedBytes: Number(
+          cfg('SP_API_REPORT_MAX_DECOMPRESSED_BYTES', String(64 * 1024 * 1024))
+        ),
         lookbackMs: Number(cfg('SP_API_REPORT_LOOKBACK_MINUTES', '120')) * 60 * 1000,
         lookaheadMs: Number(cfg('SP_API_REPORT_LOOKAHEAD_MINUTES', '15')) * 60 * 1000
       }

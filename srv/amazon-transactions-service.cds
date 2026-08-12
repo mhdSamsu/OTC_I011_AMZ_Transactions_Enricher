@@ -1,9 +1,20 @@
 /**
  * OTC_I011_AMZ_Transactions_Enricher
  * ----------------------------------
- * CAP facade over SP-API Finances listTransactions, with optional S/4HANA
- * missing-transaction catch-up (Sales Order / Credit Memo Request match).
- * Shipping address enrichment uses Reports and/or Orders getOrder.
+ * CAP facade over SP-API Finances listTransactions.
+ *
+ * Operations:
+ * - listTransactionsWithShippingAddress — enrich all Shipment/Refund rows
+ * - listMissingTransactionsWithShippingAddress — same shape, but only rows
+ *   not yet in S/4 (Sales Order Customer Ref / Credit Memo PurchaseOrderByCustomer)
+ *
+ * Key request params (beyond Finances listTransactions):
+ * - timezone — IANA id for postedDate / process timestamps (default UTC)
+ * - addressSource — orders (default: getOrder + one report for misses) | report
+ * - responseDetail — slim (default: Finances-shaped items + shippingAddress) | full
+ *
+ * Response: deferred + released groups (by Amazon transactionStatus).
+ * Accept: application/xml → ListTransactionsResult (skipped for responseDetail=full).
  */
 service AmazonTransactionsService @(
   path     : 'amazon-transactions',
@@ -11,9 +22,10 @@ service AmazonTransactionsService @(
 ) {
 
   /**
-   * Shipping enrichment from Reports flat file (ship-city/state/country)
-   * and/or Orders getOrder + RECIPIENT. Role-based PII; RDT not required
-   * for the _GENERAL report type or Orders v2026-01-01.
+   * Shipping enrichment from Orders getOrder (RECIPIENT) and/or Reports
+   * GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL. Role-based PII; RDT not
+   * required for the _GENERAL report type or Orders v2026-01-01.
+   * Status: RESOLVED | NOT_APPLICABLE | UNAVAILABLE (incl. HTTP 404) | ERROR.
    */
   type ShippingAddress {
     orderId                 : String;
@@ -106,7 +118,11 @@ service AmazonTransactionsService @(
   }
 
   /**
-   * Full Finances Transaction payload, plus enrichment fields.
+   * Finances transaction + enrichment.
+   * Default responseDetail=slim: header + contexts + items in Finances shape
+   * (description, relatedIdentifiers, totalAmount, breakdowns, contexts) +
+   * shippingAddress. Transaction-level breakdowns are omitted.
+   * Use full for the entire Finances graph.
    * @open keeps any extra Amazon properties in the OData response.
    */
   @open
@@ -196,9 +212,14 @@ service AmazonTransactionsService @(
     timezone               : String,
     /**
      * Shipping address strategy:
-     * orders (default) | report | report-then-orders
+     * orders (default: getOrder then one report for misses) | report
      */
-    addressSource          : String
+    addressSource          : String,
+    /**
+     * Response payload size:
+     * slim (default: header fields + shippingAddress) | full (entire Finances graph)
+     */
+    responseDetail         : String
   ) returns ListTransactionsResult;
 
   /**
@@ -208,9 +229,7 @@ service AmazonTransactionsService @(
    *
    * Match rules:
    *   Shipment — Customer Reference = OrderID-ShipmentID (Sales Order)
-   *   Refund   — PurchaseOrderByCustomer = REFUND_ID
-   *              OR (Material = SKU AND AssignmentReference = OrderID without hyphens)
-   *              (Amazon SKU: if >1 hyphen, strip last -<segment> before Material compare)
+   *   Refund   — PurchaseOrderByCustomer = REFUND_ID (Credit Memo Request)
    *
    * Requires scope AmazonTransactions.S4Reconcile.Read (S/4 OData via destination).
    */
@@ -223,7 +242,8 @@ service AmazonTransactionsService @(
     relatedIdentifierName  : String,
     relatedIdentifierValue : String,
     timezone               : String,
-    addressSource          : String
+    addressSource          : String,
+    responseDetail         : String
   ) returns ListTransactionsResult;
 
 }

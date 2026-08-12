@@ -4,6 +4,10 @@ import { normalizeApiPath } from './api-path.js';
 
 /**
  * Finances API v2024-06-19 — listTransactions with nextToken paging.
+ *
+ * listAllTransactions walks pages until nextToken is exhausted or maxPages
+ * is hit. Optional keepTransaction predicate filters each page in-memory
+ * (enricher keeps SHIPMENT/REFUND only so other types never reach address lookup).
  */
 const DEFAULT_MAX_PAGES = 500;
 const DEFAULT_FINANCES_TRANSACTIONS_PATH = '/finances/2024-06-19/transactions';
@@ -59,10 +63,22 @@ export class FinancesApi {
 
   /**
    * Page through nextToken until exhausted (or maxPages is reached).
-   * @returns {Promise<{ transactions: object[], nextToken: null }>}
+   * Optional keepTransaction drops non-matching rows while paging so
+   * ServiceFee / Adjustment / etc. never accumulate in memory.
+   *
+   * @param {object} params
+   * @param {{ keepTransaction?: (tx: object) => boolean }} [options]
+   * @returns {Promise<{
+   *   transactions: object[],
+   *   nextToken: null,
+   *   financesTransactionsSeen: number
+   * }>}
    */
-  async listAllTransactions(params = {}) {
+  async listAllTransactions(params = {}, options = {}) {
+    const keepTransaction =
+      typeof options.keepTransaction === 'function' ? options.keepTransaction : null;
     const transactions = [];
+    let financesTransactionsSeen = 0;
     let nextToken = params.nextToken || undefined;
     const seenTokens = new Set();
 
@@ -82,13 +98,16 @@ export class FinancesApi {
         nextToken
       });
 
-      if (result.transactions.length) {
-        transactions.push(...result.transactions);
+      financesTransactionsSeen += result.transactions.length;
+      for (const tx of result.transactions) {
+        if (!keepTransaction || keepTransaction(tx)) {
+          transactions.push(tx);
+        }
       }
 
       nextToken = result.nextToken || null;
       if (!nextToken) {
-        return { transactions, nextToken: null };
+        return { transactions, nextToken: null, financesTransactionsSeen };
       }
     }
 

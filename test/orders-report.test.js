@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { OrdersReportApi, parseOrdersFlatFile } from '../srv/lib/amazon/orders-report-api.js';
+import { OrdersReportApi, parseOrdersFlatFile, parseOrdersXmlFile } from '../srv/lib/amazon/orders-report-api.js';
 import {
   AddressResolver,
   ADDRESS_SOURCES,
@@ -129,13 +129,83 @@ describe('parseOrdersFlatFile', () => {
   });
 });
 
+describe('parseOrdersXmlFile', () => {
+  it('indexes City/State/Country from FulfillmentData Address', () => {
+    const xml = `<?xml version="1.0"?>
+<AmazonEnvelope>
+  <Message>
+    <Order>
+      <AmazonOrderID>111-0000001-0000001</AmazonOrderID>
+      <FulfillmentData>
+        <Address>
+          <City>Seattle</City>
+          <State>WA</State>
+          <PostalCode>98101</PostalCode>
+          <Country>US</Country>
+        </Address>
+      </FulfillmentData>
+    </Order>
+    <Order>
+      <AmazonOrderID>111-0000002-0000002</AmazonOrderID>
+      <FulfillmentData>
+        <Address>
+          <City></City>
+          <State></State>
+          <Country></Country>
+        </Address>
+      </FulfillmentData>
+    </Order>
+  </Message>
+</AmazonEnvelope>`;
+
+    const { addresses, rowCount } = parseOrdersXmlFile(xml);
+    assert.equal(rowCount, 2);
+    assert.deepEqual(addresses.get('111-0000001-0000001'), {
+      city: 'Seattle',
+      stateOrRegion: 'WA',
+      countryCode: 'US'
+    });
+    assert.equal(addresses.get('111-0000002-0000002').city, null);
+  });
+
+  it('indexes only neededOrderIds when provided', () => {
+    const xml = `<?xml version="1.0"?>
+<AmazonEnvelope>
+  <Message>
+    <Order>
+      <AmazonOrderID>111-0000001-0000001</AmazonOrderID>
+      <FulfillmentData><Address><City>Seattle</City><State>WA</State><Country>US</Country></Address></FulfillmentData>
+    </Order>
+    <Order>
+      <AmazonOrderID>111-0000002-0000002</AmazonOrderID>
+      <FulfillmentData><Address><City>Austin</City><State>TX</State><Country>US</Country></Address></FulfillmentData>
+    </Order>
+  </Message>
+</AmazonEnvelope>`;
+    const { addresses, rowCount } = parseOrdersXmlFile(xml, {
+      neededOrderIds: ['111-0000002-0000002']
+    });
+    assert.equal(rowCount, 2);
+    assert.equal(addresses.has('111-0000001-0000001'), false);
+    assert.equal(addresses.get('111-0000002-0000002').city, 'Austin');
+  });
+});
+
 describe('OrdersReportApi', () => {
-  it('creates, polls, downloads and parses one report', async () => {
+  it('creates, polls, downloads and parses one XML report by default', async () => {
     const client = stubReportClient({ statuses: ['IN_QUEUE', 'IN_PROGRESS', 'DONE'] });
-    const download = stubDocumentFetch(
-      flatFile([row('111-0000001-0000001', 'Seattle', 'WA', 'US')]),
-      { gzip: true }
-    );
+    const xml = `<?xml version="1.0"?><AmazonEnvelope><Message>
+      <Order>
+        <AmazonOrderID>111-0000001-0000001</AmazonOrderID>
+        <FulfillmentData><Address>
+          <City>Seattle</City><State>WA</State><Country>US</Country>
+        </Address></FulfillmentData>
+      </Order>
+    </Message></AmazonEnvelope>`;
+    const download = stubDocumentFetch(xml, {
+      gzip: true,
+      contentType: 'application/xml; charset=utf-8'
+    });
 
     try {
       const api = new OrdersReportApi(client, FAST_LIMITS);
@@ -152,10 +222,31 @@ describe('OrdersReportApi', () => {
       assert.equal(create.path, '/reports/2021-06-30/reports');
       assert.equal(
         create.body.reportType,
-        'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
+        'GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
       );
       assert.equal(download.seen.length, 1);
       assert.ok(!('x-amz-access-token' in (download.seen[0].init?.headers || {})));
+    } finally {
+      download.restore();
+    }
+  });
+
+  it('still parses flat-file reports when that report type is configured', async () => {
+    const client = stubReportClient({ statuses: ['DONE'] });
+    const download = stubDocumentFetch(
+      flatFile([row('111-0000001-0000001', 'Seattle', 'WA', 'US')])
+    );
+
+    try {
+      const api = new OrdersReportApi(client, {
+        ...FAST_LIMITS,
+        reportType: 'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL'
+      });
+      const result = await api.fetchAddressIndex({
+        dataStartTime: '2026-07-29T20:00:00.000Z',
+        marketplaceIds: ['ATVPDKIKX0DER']
+      });
+      assert.equal(result.addresses.get('111-0000001-0000001').city, 'Seattle');
     } finally {
       download.restore();
     }
@@ -193,22 +284,35 @@ describe('buildReportWindow', () => {
 describe('AddressResolver', () => {
   const ORDER_IDS = ['111-0000001-0000001', '111-0000002-0000002'];
 
-  function ordersApiStub() {
+  function ordersApiStub(resultsById = {}) {
     const requested = [];
     return {
       requested,
       async getShippingAddressesByOrderIds(ids) {
         requested.push([...ids]);
-        return new Map(
-          ids.map((id) => [
-            id,
-            {
-              status: 'RESOLVED',
-              address: { city: 'Fallback', stateOrRegion: 'WA', countryCode: 'US' },
-              message: null
-            }
-          ])
-        );
+        return {
+          addresses: new Map(
+            ids.map((id) => {
+              if (resultsById[id]) {
+                return [id, resultsById[id]];
+              }
+              return [
+                id,
+                {
+                  status: 'RESOLVED',
+                  address: { city: 'FromOrders', stateOrRegion: 'WA', countryCode: 'US' },
+                  message: null
+                }
+              ];
+            })
+          ),
+          stats: {
+            ordersSuccesses: ids.length,
+            ordersErrors: 0,
+            orders429Count: 0,
+            ordersSuccessesBeforeFirst429: null
+          }
+        };
       }
     };
   }
@@ -247,7 +351,7 @@ describe('AddressResolver', () => {
       marketplaceId: 'ATVPDKIKX0DER',
       postedAfter: '2026-07-29T23:00:00.000Z',
       postedBefore: '2026-07-29T23:30:00.000Z',
-      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
+      source: ADDRESS_SOURCES.REPORT
     });
 
     assert.equal(reportApi.calls, 1);
@@ -257,7 +361,7 @@ describe('AddressResolver', () => {
     assert.equal(addresses.get(ORDER_IDS[1]).address.city, 'Toronto');
   });
 
-  it('falls back to getOrder only for ids the report missed', async () => {
+  it('marks report misses as UNAVAILABLE without calling getOrder', async () => {
     const ordersApi = ordersApiStub();
     const reportApi = reportApiStub({
       [ORDER_IDS[0]]: { city: 'Seattle', stateOrRegion: 'WA', countryCode: 'US' }
@@ -270,16 +374,17 @@ describe('AddressResolver', () => {
     const { addresses, metrics } = await resolver.resolve(ORDER_IDS, {
       marketplaceId: 'ATVPDKIKX0DER',
       postedAfter: '2026-07-29T23:00:00.000Z',
-      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
+      source: ADDRESS_SOURCES.REPORT
     });
 
-    assert.deepEqual(ordersApi.requested, [[ORDER_IDS[1]]]);
+    assert.equal(ordersApi.requested.length, 0);
     assert.equal(metrics.reportHits, 1);
+    assert.equal(metrics.ordersCalls, 0);
     assert.equal(addresses.get(ORDER_IDS[0]).address.city, 'Seattle');
-    assert.equal(addresses.get(ORDER_IDS[1]).address.city, 'Fallback');
+    assert.equal(addresses.get(ORDER_IDS[1]).status, 'UNAVAILABLE');
   });
 
-  it('falls back to getOrder when the report itself fails', async () => {
+  it('surfaces report failure when source is report', async () => {
     const ordersApi = ordersApiStub();
     const reportApi = reportApiStub({}, { fail: true });
     const resolver = new AddressResolver({
@@ -287,18 +392,19 @@ describe('AddressResolver', () => {
       reportApi
     });
 
-    const { addresses, metrics } = await resolver.resolve(ORDER_IDS, {
-      marketplaceId: 'ATVPDKIKX0DER',
-      postedAfter: '2026-07-29T23:00:00.000Z',
-      source: ADDRESS_SOURCES.REPORT_THEN_ORDERS
-    });
-
-    assert.equal(metrics.reportFallback, true);
-    assert.equal(metrics.reportError, 'REPORT_TIMEOUT');
-    assert.equal(addresses.get(ORDER_IDS[0]).status, 'RESOLVED');
+    await assert.rejects(
+      () =>
+        resolver.resolve(ORDER_IDS, {
+          marketplaceId: 'ATVPDKIKX0DER',
+          postedAfter: '2026-07-29T23:00:00.000Z',
+          source: ADDRESS_SOURCES.REPORT
+        }),
+      /report broke/
+    );
+    assert.equal(ordersApi.requested.length, 0);
   });
 
-  it('uses getOrder only when source is orders', async () => {
+  it('uses getOrder and skips report when all addresses resolve', async () => {
     const ordersApi = ordersApiStub();
     const reportApi = reportApiStub({});
     const resolver = new AddressResolver({
@@ -306,7 +412,7 @@ describe('AddressResolver', () => {
       reportApi
     });
 
-    const { metrics } = await resolver.resolve(ORDER_IDS, {
+    const { metrics, addresses } = await resolver.resolve(ORDER_IDS, {
       marketplaceId: 'ATVPDKIKX0DER',
       postedAfter: '2026-07-29T23:00:00.000Z',
       source: ADDRESS_SOURCES.ORDERS
@@ -314,6 +420,63 @@ describe('AddressResolver', () => {
 
     assert.equal(reportApi.calls, 0);
     assert.equal(metrics.reportUsed, false);
+    assert.equal(metrics.reportFallback, false);
     assert.equal(metrics.ordersCalls, 2);
+    assert.equal(addresses.get(ORDER_IDS[0]).address.city, 'FromOrders');
+  });
+
+  it('runs one report fallback only for getOrder misses', async () => {
+    const ordersApi = ordersApiStub({
+      [ORDER_IDS[0]]: {
+        status: 'RESOLVED',
+        address: { city: 'Seattle', stateOrRegion: 'WA', countryCode: 'US' },
+        message: null
+      },
+      [ORDER_IDS[1]]: {
+        status: 'UNAVAILABLE',
+        address: null,
+        message: null
+      }
+    });
+    const reportApi = reportApiStub({
+      [ORDER_IDS[1]]: { city: 'Toronto', stateOrRegion: 'ON', countryCode: 'CA' }
+    });
+    const resolver = new AddressResolver({ ordersApi, reportApi });
+
+    const { addresses, metrics } = await resolver.resolve(ORDER_IDS, {
+      marketplaceId: 'ATVPDKIKX0DER',
+      postedAfter: '2026-07-29T23:00:00.000Z',
+      source: ADDRESS_SOURCES.ORDERS
+    });
+
+    assert.equal(reportApi.calls, 1);
+    assert.equal(metrics.reportFallback, true);
+    assert.equal(metrics.reportFallbackCandidates, 1);
+    assert.equal(metrics.reportHits, 1);
+    assert.equal(addresses.get(ORDER_IDS[0]).address.city, 'Seattle');
+    assert.equal(addresses.get(ORDER_IDS[1]).status, 'RESOLVED');
+    assert.equal(addresses.get(ORDER_IDS[1]).address.city, 'Toronto');
+  });
+
+  it('keeps getOrder errors when report fallback fails', async () => {
+    const ordersApi = ordersApiStub({
+      [ORDER_IDS[0]]: {
+        status: 'ERROR',
+        address: null,
+        message: 'Orders API rate limit exceeded (HTTP 429). Retries exhausted; retry later.'
+      }
+    });
+    const reportApi = reportApiStub({}, { fail: true });
+    const resolver = new AddressResolver({ ordersApi, reportApi });
+
+    const { addresses, metrics } = await resolver.resolve([ORDER_IDS[0]], {
+      marketplaceId: 'ATVPDKIKX0DER',
+      postedAfter: '2026-07-29T23:00:00.000Z',
+      source: ADDRESS_SOURCES.ORDERS
+    });
+
+    assert.equal(metrics.reportFallback, false);
+    assert.equal(metrics.reportError, 'REPORT_TIMEOUT');
+    assert.equal(addresses.get(ORDER_IDS[0]).status, 'ERROR');
   });
 });

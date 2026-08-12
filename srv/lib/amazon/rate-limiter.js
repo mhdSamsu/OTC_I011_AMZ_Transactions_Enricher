@@ -2,7 +2,8 @@
 
 /**
  * Client-side token-bucket limiter aligned with SP-API usage plans.
- * Prevents proactive 429s by pacing requests to rate/burst defaults.
+ * Used by Reports create/poll/document calls. Orders getOrder currently relies
+ * on reactive retries + the 800-call pause instead of this limiter.
  *
  * @see https://developer-docs.amazon.com/sp-api/docs/usage-plans-and-rate-limits
  */

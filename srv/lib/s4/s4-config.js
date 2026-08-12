@@ -21,9 +21,6 @@ let cached;
  *   creditMemoPath: string,
  *   shipmentCustomerRefField: string,
  *   refundCustomerRefField: string,
- *   refundAssignmentRefField: string,
- *   refundItemNavigation: string,
- *   refundMaterialField: string,
  *   filterBatchSize: number,
  *   batchMaxRequests: number,
  *   requestTimeoutMs: number
@@ -64,18 +61,6 @@ async function loadS4Config() {
     refundCustomerRefField: cfg(
       'S4_REFUND_CUSTOMER_REF_FIELD',
       cfg('S4_CUSTOMER_REF_FIELD', 'PurchaseOrderByCustomer')
-    ),
-    refundAssignmentRefField: cfg(
-      'S4_REFUND_ASSIGNMENT_REF_FIELD',
-      'AssignmentReference'
-    ),
-    refundItemNavigation: cfg(
-      'S4_REFUND_ITEM_NAV',
-      cfg('S4_ITEM_NAV', 'to_Item')
-    ),
-    refundMaterialField: cfg(
-      'S4_REFUND_MATERIAL_FIELD',
-      cfg('S4_MATERIAL_FIELD', 'Material')
     ),
     filterBatchSize: Number(cfg('S4_FILTER_BATCH_SIZE', '50')),
     batchMaxRequests: Number(cfg('S4_BATCH_MAX_REQUESTS', '50')),

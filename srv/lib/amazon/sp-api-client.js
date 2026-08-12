@@ -1,16 +1,21 @@
 'use strict';
 
+import cds from '@sap/cds';
+
 /**
  * Thin SP-API HTTP client.
  * Auth: LWA access token (SigV4 no longer required).
  *
  * Shared retry for Finances / Orders / Reports:
  * - Retry only after failure (429 / 5xx / network); success never retries
- * - Prefer Retry-After when present
+ * - Optional per-call `retryWaitMs` forces a fixed wait (Orders uses 1 min)
+ * - Otherwise prefer Retry-After when present
  * - Otherwise exponential backoff with jitter
  * - Default maxRetries = 3 (1 try + 3 retries)
  * @see https://developer-docs.amazon.com/sp-api/docs/usage-plans-and-rate-limits
  */
+const LOG = cds.log('sp-api-client');
+
 export class SpApiClient {
   #endpoint;
   #userAgent;
@@ -29,22 +34,32 @@ export class SpApiClient {
 
   /**
    * @param {string} path
-   * @param {{ query?: object, maxRetries?: number }} [options]
+   * @param {{
+   *   query?: object,
+   *   maxRetries?: number,
+   *   retryWaitMs?: number,
+   *   retryLogContext?: object|(() => object)
+   * }} [options]
    */
-  async get(path, { query, maxRetries } = {}) {
-    return this.#request('GET', path, { query, maxRetries });
+  async get(path, { query, maxRetries, retryWaitMs, retryLogContext } = {}) {
+    return this.#request('GET', path, { query, maxRetries, retryWaitMs, retryLogContext });
   }
 
   /**
    * @param {string} path
    * @param {unknown} body
-   * @param {{ query?: object, maxRetries?: number }} [options]
+   * @param {{
+   *   query?: object,
+   *   maxRetries?: number,
+   *   retryWaitMs?: number,
+   *   retryLogContext?: object|(() => object)
+   * }} [options]
    */
-  async post(path, body, { query, maxRetries } = {}) {
-    return this.#request('POST', path, { query, body, maxRetries });
+  async post(path, body, { query, maxRetries, retryWaitMs, retryLogContext } = {}) {
+    return this.#request('POST', path, { query, body, maxRetries, retryWaitMs, retryLogContext });
   }
 
-  async #request(method, path, { query, body, maxRetries } = {}) {
+  async #request(method, path, { query, body, maxRetries, retryWaitMs, retryLogContext } = {}) {
     const url = new URL(`${this.#endpoint}${path}`);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
@@ -116,10 +131,25 @@ export class SpApiClient {
           });
         }
 
-        // Amazon: repeated 429s require a back-off strategy; honor Retry-After first.
-        await sleep(
-          backoffMs(attempt, response.status, response.headers.get('retry-after'))
-        );
+        const retryAfter = response.headers.get('retry-after');
+        const waitMs = backoffMs(attempt, response.status, retryAfter, retryWaitMs);
+
+        // Every 429 before wait/retry (includes caller context such as success counts).
+        if (response.status === 429) {
+          LOG.warn('SP-API HTTP 429 received — will retry', {
+            method,
+            path: pathForLog(path),
+            attempt,
+            maxRetries: retries,
+            waitMs,
+            retryAfter: retryAfter || null,
+            fixedRetryWaitMs: Number.isFinite(Number(retryWaitMs)) ? Number(retryWaitMs) : null,
+            rateLimit: rateLimitHeader || this.#lastRateLimitHeader || null,
+            ...resolveRetryLogContext(retryLogContext)
+          });
+        }
+
+        await sleep(waitMs);
       } catch (error) {
         if (
           error.code === 'SP_API_ERROR' ||
@@ -135,7 +165,7 @@ export class SpApiClient {
             cause: error
           });
         }
-        await sleep(backoffMs(attempt, 0, null));
+        await sleep(backoffMs(attempt, 0, null, retryWaitMs));
       } finally {
         clearTimeout(timer);
       }
@@ -155,8 +185,14 @@ function safeJson(text) {
  * @param {number} attempt — 1-based
  * @param {number} statusCode
  * @param {string|null} retryAfterHeader
+ * @param {number} [fixedRetryWaitMs] — when set, always wait this long (no Retry-After / exponential)
  */
-function backoffMs(attempt, statusCode, retryAfterHeader) {
+function backoffMs(attempt, statusCode, retryAfterHeader, fixedRetryWaitMs) {
+  const fixed = Number(fixedRetryWaitMs);
+  if (Number.isFinite(fixed) && fixed >= 0) {
+    return fixed;
+  }
+
   const fromHeader = parseRetryAfterMs(retryAfterHeader);
   if (fromHeader !== null) {
     // Small jitter so concurrent callers do not retry in lockstep.
@@ -193,4 +229,27 @@ function parseRetryAfterMs(retryAfterHeader) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Merge optional caller fields into 429 retry logs (e.g. Orders success counts). */
+function resolveRetryLogContext(retryLogContext) {
+  if (retryLogContext == null) {
+    return {};
+  }
+  try {
+    const value =
+      typeof retryLogContext === 'function' ? retryLogContext() : retryLogContext;
+    return value && typeof value === 'object' ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Redact trailing resource id (e.g. Amazon order id) from log paths. */
+function pathForLog(path) {
+  const value = String(path || '');
+  if (!value.includes('/')) {
+    return value;
+  }
+  return value.replace(/\/[^/]+\/?$/, '/*');
 }
