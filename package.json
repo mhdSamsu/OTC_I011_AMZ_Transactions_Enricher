@@ -10,7 +10,8 @@
     "@sap-cloud-sdk/connectivity": "^4.8.0",
     "@sap-cloud-sdk/http-client": "^4.8.0",
     "@sap/cds": "^10",
-    "@sap/xssec": "^4"
+    "@sap/xssec": "^4",
+    "compression": "^1.8.1"
   },
   "devDependencies": {
     "@cap-js/sqlite": "^3",

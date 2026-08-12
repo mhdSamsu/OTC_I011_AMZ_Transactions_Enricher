@@ -46,6 +46,157 @@ describe('OrdersApi v2026-01-01 getOrder', () => {
     assert.equal(stats.ordersSuccesses, 2);
     assert.equal(stats.orders429Count, 0);
     assert.equal(stats.ordersSuccessesBeforeFirst429, null);
+    assert.equal(stats.ordersCalls, 2);
+    assert.equal(stats.ordersMaxCallWaits, 0);
+  });
+
+  it('pauses after maxCallsBeforeWait getOrder calls then continues', async () => {
+    const sleeps = [];
+    const originalSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof fn === 'function' && ms >= 1) {
+        sleeps.push(ms);
+        return originalSetTimeout(fn, 0, ...args);
+      }
+      return originalSetTimeout(fn, ms, ...args);
+    };
+
+    const client = {
+      async get() {
+        return {
+          order: {
+            recipient: {
+              deliveryAddress: { city: 'X', stateOrRegion: 'Y', countryCode: 'US' }
+            }
+          }
+        };
+      }
+    };
+
+    try {
+      const api = new OrdersApi(client, {
+        maxCallsBeforeWait: 2,
+        retryWaitMs: 60_000
+      });
+      const { addresses, stats } = await api.getShippingAddressesByOrderIds([
+        'O-1',
+        'O-2',
+        'O-3',
+        'O-4',
+        'O-5'
+      ]);
+      assert.equal(addresses.size, 5);
+      assert.equal(stats.ordersCalls, 5);
+      assert.equal(stats.ordersMaxCallWaits, 2);
+      assert.deepEqual(sleeps, [60_000, 60_000]);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
+  it('resets maxCallsBeforeWait counter after a real 429', async () => {
+    const sleeps = [];
+    const originalSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof fn === 'function' && ms >= 1) {
+        sleeps.push(ms);
+        return originalSetTimeout(fn, 0, ...args);
+      }
+      return originalSetTimeout(fn, ms, ...args);
+    };
+
+    let calls = 0;
+    const client = {
+      async get() {
+        calls += 1;
+        // O-1 ok, O-2 429 (resets counter), O-3..O-5 ok → wait once at 3 post-429 calls
+        if (calls === 2) {
+          throw Object.assign(new Error('throttled'), {
+            statusCode: 429,
+            code: 'SP_API_RATE_LIMIT'
+          });
+        }
+        return {
+          order: {
+            recipient: {
+              deliveryAddress: { city: 'X', stateOrRegion: 'Y', countryCode: 'US' }
+            }
+          }
+        };
+      }
+    };
+
+    try {
+      const api = new OrdersApi(client, {
+        maxCallsBeforeWait: 3,
+        retryWaitMs: 60_000
+      });
+      const { addresses, stats } = await api.getShippingAddressesByOrderIds([
+        'O-1',
+        'O-2',
+        'O-3',
+        'O-4',
+        'O-5'
+      ]);
+      assert.equal(addresses.get('O-2').status, 'ERROR');
+      assert.equal(stats.orders429Count, 1);
+      assert.equal(stats.ordersCalls, 5);
+      // Without reset, call 3 would trigger a wait; with reset, wait only after O-5.
+      assert.equal(stats.ordersMaxCallWaits, 0);
+      assert.deepEqual(sleeps, []);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
+  it('waits after maxCalls following a 429 reset', async () => {
+    const sleeps = [];
+    const originalSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof fn === 'function' && ms >= 1) {
+        sleeps.push(ms);
+        return originalSetTimeout(fn, 0, ...args);
+      }
+      return originalSetTimeout(fn, ms, ...args);
+    };
+
+    let calls = 0;
+    const client = {
+      async get() {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error('throttled'), {
+            statusCode: 429,
+            code: 'SP_API_RATE_LIMIT'
+          });
+        }
+        return {
+          order: {
+            recipient: {
+              deliveryAddress: { city: 'X', stateOrRegion: 'Y', countryCode: 'US' }
+            }
+          }
+        };
+      }
+    };
+
+    try {
+      const api = new OrdersApi(client, {
+        maxCallsBeforeWait: 2,
+        retryWaitMs: 60_000
+      });
+      const { stats } = await api.getShippingAddressesByOrderIds([
+        'O-1', // 429 → reset
+        'O-2',
+        'O-3', // 2 since reset → wait
+        'O-4'
+      ]);
+      assert.equal(stats.orders429Count, 1);
+      assert.equal(stats.ordersMaxCallWaits, 1);
+      assert.deepEqual(sleeps, [60_000]);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+    }
   });
 
   it('marks order UNAVAILABLE when recipient address is missing', async () => {

@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { jsonToXml, sanitizeTag } from '../srv/lib/http/json-to-xml.js';
-import { wantsXml } from '../srv/lib/http/xml-accept-middleware.js';
+import { wantsXml, isLargeEnrichmentPath, shouldSkipXmlConversion } from '../srv/lib/http/xml-accept-middleware.js';
 
 describe('jsonToXml', () => {
   it('converts nested objects and arrays', () => {
@@ -44,5 +44,47 @@ describe('wantsXml', () => {
 
   it('honors $format=xml', () => {
     assert.equal(wantsXml({ headers: {}, query: { $format: 'xml' } }), true);
+  });
+});
+
+describe('isLargeEnrichmentPath', () => {
+  it('detects listTransactions enrichment paths', () => {
+    assert.equal(
+      isLargeEnrichmentPath({
+        path: '/odata/v4/amazon-transactions/listTransactionsWithShippingAddress()'
+      }),
+      true
+    );
+    assert.equal(
+      isLargeEnrichmentPath({
+        url: '/odata/v4/amazon-transactions/listMissingTransactionsWithShippingAddress()'
+      }),
+      true
+    );
+    assert.equal(isLargeEnrichmentPath({ path: '/health' }), false);
+  });
+});
+
+describe('shouldSkipXmlConversion', () => {
+  it('allows XML for slim enrich requests (default)', () => {
+    assert.equal(
+      shouldSkipXmlConversion({
+        path: "/odata/v4/amazon-transactions/listTransactionsWithShippingAddress(postedAfter='2026-01-01T00:00:00Z')"
+      }),
+      false
+    );
+  });
+
+  it('skips XML when responseDetail=full on enrich paths', () => {
+    assert.equal(
+      shouldSkipXmlConversion({
+        path: "/odata/v4/amazon-transactions/listTransactionsWithShippingAddress(responseDetail='full')"
+      }),
+      true
+    );
+  });
+
+  it('does not skip non-enrich paths', () => {
+    assert.equal(shouldSkipXmlConversion({ path: '/health' }), false);
   });
 });

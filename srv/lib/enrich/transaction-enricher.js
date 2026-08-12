@@ -47,7 +47,9 @@ function createServices() {
     });
 
     const ordersApi = new OrdersApi(client, {
-      ordersPath: config.spApi.ordersPath
+      ordersPath: config.spApi.ordersPath,
+      maxCallsBeforeWait: config.spApi.maxOrdersCallsBeforeWait,
+      retryWaitMs: config.spApi.ordersRetryWaitMs
     });
 
     const reportConfig = config.spApi.report || {};
@@ -73,7 +75,10 @@ function createServices() {
 
 async function getServices() {
   if (!shared) {
-    shared = createServices();
+    shared = createServices().catch((error) => {
+      shared = null;
+      throw error;
+    });
   }
   return shared;
 }
@@ -129,43 +134,43 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
   };
 
   let stepStartMs = Date.now();
-  const { transactions: allTransactions } =
-    await financesApi.listAllTransactions(params);
-
-  let transactions = allTransactions.filter(isShipmentOrRefund);
+  const {
+    transactions,
+    financesTransactionsSeen
+  } = await financesApi.listAllTransactions(params, {
+    keepTransaction: isShipmentOrRefund
+  });
   logStepCompleted('Pull Transactions', stepStartMs, timeZone, {
-    financesTransactions: allTransactions.length,
-    shipmentRefundCount: transactions.length
+    financesTransactions: financesTransactionsSeen,
+    shipmentRefundCount: transactions.length,
+    responseDetail: params.responseDetail
   });
 
+  let working = transactions;
   let s4Metrics = null;
 
   if (missingOnly) {
     stepStartMs = Date.now();
-    const shipmentRefs = collectShipmentCustomerReferences(transactions);
-    const refundIds = collectRefundLookupKeys(transactions);
+    const shipmentRefs = collectShipmentCustomerReferences(working);
+    const refundIds = collectRefundLookupKeys(working);
     const [salesOrders, creditMemos] = await Promise.all([
       s4SalesOrderApi.findByCustomerReferences(shipmentRefs),
       s4CreditMemoApi.findByCustomerReferences(refundIds)
     ]);
-    const beforeCount = transactions.length;
-    transactions = filterMissingTransactions(
-      transactions,
-      salesOrders,
-      creditMemos
-    );
+    const beforeCount = working.length;
+    working = filterMissingTransactions(working, salesOrders, creditMemos);
     s4Metrics = {
       s4ShipmentRefs: shipmentRefs.length,
       s4RefundRefs: refundIds.length,
       s4SalesOrders: salesOrders.length,
       s4CreditMemos: creditMemos.length,
       amzShipmentRefunds: beforeCount,
-      missingCount: transactions.length
+      missingCount: working.length
     };
     logStepCompleted('Match S/4', stepStartMs, timeZone, s4Metrics);
   }
 
-  const orderIds = transactions.map(extractAmazonOrderId).filter(Boolean);
+  const orderIds = working.map(extractAmazonOrderId).filter(Boolean);
 
   stepStartMs = Date.now();
   const { addresses: addressByOrderId, metrics } = await addressResolver.resolve(
@@ -195,18 +200,22 @@ async function runEnrichment(rawParams, options, { missingOnly }) {
   if (typeof options.onMetrics === 'function') {
     options.onMetrics({
       ...metrics,
-      financesTransactions: allTransactions.length,
+      financesTransactions: financesTransactionsSeen,
+      responseDetail: params.responseDetail,
       ...(s4Metrics || {})
     });
   }
 
   stepStartMs = Date.now();
-  const enriched = enrichTransactions(transactions, addressByOrderId, timeZone);
+  const enriched = enrichTransactions(working, addressByOrderId, timeZone, {
+    responseDetail: params.responseDetail
+  });
   const { deferred, released } = partitionByTransactionStatus(enriched);
   logStepCompleted('Combine Address', stepStartMs, timeZone, {
     enrichedCount: enriched.length,
     deferredCount: deferred.length,
-    releasedCount: released.length
+    releasedCount: released.length,
+    responseDetail: params.responseDetail
   });
 
   const processEndMs = Date.now();

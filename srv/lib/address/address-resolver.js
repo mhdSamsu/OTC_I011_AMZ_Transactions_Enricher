@@ -115,7 +115,8 @@ export class AddressResolver {
       });
       const report = await this.#reportApi.fetchAddressIndex({
         ...window,
-        marketplaceIds: [options.marketplaceId]
+        marketplaceIds: [options.marketplaceId],
+        neededOrderIds: missingIds
       });
 
       metrics.reportUsed = true;
@@ -156,7 +157,8 @@ export class AddressResolver {
       });
       const report = await this.#reportApi.fetchAddressIndex({
         ...window,
-        marketplaceIds: [options.marketplaceId]
+        marketplaceIds: [options.marketplaceId],
+        neededOrderIds: uniqueIds
       });
 
       metrics.reportUsed = true;
@@ -204,10 +206,12 @@ export class AddressResolver {
     );
 
     metrics.ordersLookups += orderIds.length;
-    metrics.ordersCalls += orderIds.length;
+    metrics.ordersCalls += stats.ordersCalls ?? orderIds.length;
     metrics.ordersSuccesses += stats.ordersSuccesses;
     metrics.ordersErrors += stats.ordersErrors;
     metrics.orders429Count += stats.orders429Count;
+    metrics.ordersMaxCallWaits =
+      (metrics.ordersMaxCallWaits || 0) + (stats.ordersMaxCallWaits || 0);
     if (
       stats.ordersSuccessesBeforeFirst429 !== null &&
       metrics.ordersSuccessesBeforeFirst429 === null
@@ -305,6 +309,7 @@ function emptyMetrics(source, orderIds) {
     ordersErrors: 0,
     orders429Count: 0,
     ordersSuccessesBeforeFirst429: null,
+    ordersMaxCallWaits: 0,
     ordersMs: 0
   };
 }

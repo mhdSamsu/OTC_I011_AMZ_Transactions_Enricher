@@ -3,6 +3,10 @@
 /**
  * Express middleware: when Accept prefers application/xml (or $format=xml),
  * convert JSON response bodies to XML.
+ *
+ * Enrich list endpoints convert by default (root ListTransactionsResult).
+ * Skip only when responseDetail=full on those paths (payload too large),
+ * or when XML_ACCEPT_ENRICH=false.
  */
 
 import { jsonToXml } from './json-to-xml.js';
@@ -12,6 +16,10 @@ import { jsonToXml } from './json-to-xml.js';
  */
 export function createXmlAcceptMiddleware() {
   return function xmlAcceptMiddleware(req, res, next) {
+    if (shouldSkipXmlConversion(req)) {
+      return next();
+    }
+
     if (!wantsXml(req)) {
       return next();
     }
@@ -101,6 +109,44 @@ export function wantsXml(req) {
   const jsonQ = mediaQuality(accept, /application\/json/i);
   // Prefer XML when explicitly accepted and not lower than JSON
   return xmlQ >= jsonQ;
+}
+
+/** listTransactions / listMissing enrichment function paths. */
+export function isLargeEnrichmentPath(req) {
+  const path = String(req.path || req.url || '');
+  return (
+    path.includes('listTransactionsWithShippingAddress') ||
+    path.includes('listMissingTransactionsWithShippingAddress')
+  );
+}
+
+/**
+ * Keep JSON→XML for slim enrich responses; skip only the heaviest full payloads
+ * (or when XML_ACCEPT_ENRICH=false).
+ * @param {import('express').Request} req
+ */
+export function shouldSkipXmlConversion(req) {
+  if (!isLargeEnrichmentPath(req)) {
+    return false;
+  }
+  if (String(process.env.XML_ACCEPT_ENRICH || 'true').toLowerCase() === 'false') {
+    return true;
+  }
+  return requestsFullResponseDetail(req);
+}
+
+/** True when the request explicitly asks for responseDetail=full. */
+export function requestsFullResponseDetail(req) {
+  const fromQuery = String(req.query?.responseDetail || '').trim().toLowerCase();
+  if (fromQuery === 'full') {
+    return true;
+  }
+  const path = String(req.path || req.url || '');
+  try {
+    return /responseDetail\s*=\s*'?full'?/i.test(decodeURIComponent(path));
+  } catch {
+    return /responseDetail\s*=\s*'?full'?/i.test(path);
+  }
 }
 
 function mediaQuality(accept, pattern) {

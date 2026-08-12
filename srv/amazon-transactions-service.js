@@ -58,6 +58,7 @@ async function handleList(req, operationName, runner) {
       processTime: result.processTime,
       timezone: result.timezone,
       addressSource: addressMetrics?.source,
+      responseDetail: addressMetrics?.responseDetail,
       addressReportUsed: addressMetrics?.reportUsed,
       addressReportFallback: addressMetrics?.reportFallback,
       addressReportFallbackCandidates: addressMetrics?.reportFallbackCandidates,
@@ -130,7 +131,8 @@ export function requestParamsForLog(params = {}) {
     relatedIdentifierName,
     relatedIdentifierValue,
     timezone,
-    addressSource
+    addressSource,
+    responseDetail
   } = params;
   return Object.fromEntries(
     Object.entries({
@@ -141,7 +143,8 @@ export function requestParamsForLog(params = {}) {
       relatedIdentifierName,
       relatedIdentifierValue,
       timezone,
-      addressSource
+      addressSource,
+      responseDetail
     }).filter(([, v]) => v !== undefined && v !== null && v !== '')
   );
 }

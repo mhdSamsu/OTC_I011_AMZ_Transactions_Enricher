@@ -7,16 +7,20 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import compression from 'compression';
 import cds from '@sap/cds';
 import { createXmlAcceptMiddleware } from './lib/http/xml-accept-middleware.js';
 
 loadLocalEnvFile();
 
 cds.on('bootstrap', (app) => {
+  // Prefer gzip/deflate when clients send Accept-Encoding (CPI, browsers, curl).
+  app.use(compression());
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'UP' });
   });
   // Honor Accept: application/xml (and $format=xml) by converting JSON payloads.
+  // Large listTransactions responses stay JSON (XML conversion is gated).
   app.use(createXmlAcceptMiddleware());
 });
 

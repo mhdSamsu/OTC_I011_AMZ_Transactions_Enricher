@@ -18,9 +18,18 @@ GET /odata/v4/amazon-transactions/listTransactionsWithShippingAddress(
   postedBefore='2026-07-29T16:30:00-07:00',
   marketplaceId='ATVPDKIKX0DER',
   timezone='America/Los_Angeles',
-  addressSource='orders'
+  addressSource='orders',
+  responseDetail='slim'
 )
 ```
+
+**`responseDetail`** (default **`slim`**): header fields + **`contexts`** + **`items`** in Finances shape (`description`, `totalAmount`, `relatedIdentifiers`, **`breakdowns`**, **`contexts`**) + `shippingAddress`. Transaction-level `breakdowns` are omitted. Use `responseDetail='full'` for the entire Finances graph. Responses are **gzip**-compressed when the client sends `Accept-Encoding: gzip`.
+
+**Response format**
+
+- Default / `Accept: application/json` → JSON  
+- `Accept: application/xml` (or `?$format=xml`) → XML with root **`ListTransactionsResult`** (works with default **`slim`**)  
+- XML conversion is **skipped** only for enrich calls with `responseDetail='full'` (too large), or when `XML_ACCEPT_ENRICH=false`
 
 **Missing / delayed Finances catch-up** (same parameters and response shape). Returns only Shipment / Refund rows that are **not** yet in S/4HANA:
 
@@ -47,11 +56,6 @@ Requires BTP destination **`S425_ODATA`** (or `S4_DESTINATION`). S/4 OData is ca
 
 Query parameters match SP-API `listTransactions`, plus optional `timezone` (IANA id).  
 When `timezone` is omitted, timestamps stay in **UTC** (`...Z`).
-
-**Response format**
-
-- Default / `Accept: application/json` → JSON  
-- `Accept: application/xml` (or `?$format=xml`) → XML with root element **`ListTransactionsResult`** (both list and missing-transaction operations)
 
 **Response shape** — Shipment/Refund rows split by Amazon `transactionStatus`:
 
@@ -161,7 +165,7 @@ Each request logs timed stages, then a final summary:
 | --- | --- |
 | `ordersCalls` / `ordersSuccesses` / `ordersErrors` | getOrder volume (`ordersErrors` excludes HTTP 404 → `UNAVAILABLE`) |
 | `orders429Count` / `ordersSuccessesBeforeFirst429` | Throttle signal (quota tuning) |
-| `SP-API HTTP 429 received — will retry` | **Every** 429 before wait/retry (`attempt`, `waitMs`; Orders also logs `successesBefore429`) |
+| `SP-API HTTP 429 received — will retry` | Every real 429 before wait/retry; also after every **800** getOrder calls since last pause/429 (`reason: ORDERS_MAX_CALLS_BEFORE_WAIT`, then `waitMs` and continue). A real 429 (retries exhausted) resets that counter. |
 | `Orders getOrder HTTP 429 after retries` | First order whose getOrder still 429 after all retries |
 | `reportFallback` / `reportFallbackCandidates` / `reportHits` | Whether the one XML report ran and how many misses it filled |
 | `reportMs` / `ordersMs` | Timing for lookback / CPI timeout planning |
@@ -198,6 +202,8 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 | Key | Default |
 | --- | --- |
 | `SP_API_ORDERS_PATH` | `/orders/2026-01-01/orders` |
+| `SP_API_ORDERS_MAX_CALLS_BEFORE_WAIT` | `800` (pause after this many getOrder calls, then continue) |
+| `SP_API_ORDERS_RETRY_WAIT_MS` | `60000` (Orders retry / max-call pause wait) |
 | `SP_API_FINANCES_TRANSACTIONS_PATH` | `/finances/2024-06-19/transactions` |
 | `SP_API_CREATE_REPORT_PATH` | `/reports/2021-06-30/reports` |
 | `SP_API_REPORT_DOCUMENT_PATH` | `/reports/2021-06-30/documents` |
@@ -217,7 +223,8 @@ Also set on the CAP app via `mta.yaml` `properties:` or local `.env`.
 | `SP_API_REPORT_POLL_TIMEOUT_MS` | `300000` |
 | `SP_API_REPORT_LOOKBACK_MINUTES` | `120` |
 | `SP_API_REPORT_LOOKAHEAD_MINUTES` | `15` |
-| `SP_API_REPORT_MAX_BYTES` | `67108864` |
+| `SP_API_REPORT_MAX_BYTES` | `67108864` (compressed download cap) |
+| `SP_API_REPORT_MAX_DECOMPRESSED_BYTES` | `67108864` (gunzip / uncompressed cap) |
 
 ### SP-API HTTP client (Finances / Orders / Reports)
 

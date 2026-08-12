@@ -59,10 +59,22 @@ export class FinancesApi {
 
   /**
    * Page through nextToken until exhausted (or maxPages is reached).
-   * @returns {Promise<{ transactions: object[], nextToken: null }>}
+   * Optional keepTransaction drops non-matching rows while paging so
+   * ServiceFee / Adjustment / etc. never accumulate in memory.
+   *
+   * @param {object} params
+   * @param {{ keepTransaction?: (tx: object) => boolean }} [options]
+   * @returns {Promise<{
+   *   transactions: object[],
+   *   nextToken: null,
+   *   financesTransactionsSeen: number
+   * }>}
    */
-  async listAllTransactions(params = {}) {
+  async listAllTransactions(params = {}, options = {}) {
+    const keepTransaction =
+      typeof options.keepTransaction === 'function' ? options.keepTransaction : null;
     const transactions = [];
+    let financesTransactionsSeen = 0;
     let nextToken = params.nextToken || undefined;
     const seenTokens = new Set();
 
@@ -82,13 +94,16 @@ export class FinancesApi {
         nextToken
       });
 
-      if (result.transactions.length) {
-        transactions.push(...result.transactions);
+      financesTransactionsSeen += result.transactions.length;
+      for (const tx of result.transactions) {
+        if (!keepTransaction || keepTransaction(tx)) {
+          transactions.push(tx);
+        }
       }
 
       nextToken = result.nextToken || null;
       if (!nextToken) {
-        return { transactions, nextToken: null };
+        return { transactions, nextToken: null, financesTransactionsSeen };
       }
     }
 

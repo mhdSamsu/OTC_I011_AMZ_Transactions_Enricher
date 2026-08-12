@@ -27,6 +27,8 @@ const DEFAULT_POLL_BURST = 15;
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_POLL_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
+/** Cap after gunzip / for uncompressed payloads (defaults to compressed cap). */
+const DEFAULT_MAX_DECOMPRESSED_BYTES = DEFAULT_MAX_DOCUMENT_BYTES;
 
 const TERMINAL_STATUSES = new Set(['DONE', 'CANCELLED', 'FATAL']);
 
@@ -41,6 +43,7 @@ export class OrdersReportApi {
   #pollIntervalMs;
   #pollTimeoutMs;
   #maxDocumentBytes;
+  #maxDecompressedBytes;
   #downloadTimeoutMs;
 
   constructor(
@@ -58,6 +61,7 @@ export class OrdersReportApi {
       pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
       pollTimeoutMs = DEFAULT_POLL_TIMEOUT_MS,
       maxDocumentBytes = DEFAULT_MAX_DOCUMENT_BYTES,
+      maxDecompressedBytes = DEFAULT_MAX_DECOMPRESSED_BYTES,
       downloadTimeoutMs = Number(process.env.SP_API_TIMEOUT_MS || 30000)
     } = {}
   ) {
@@ -80,11 +84,20 @@ export class OrdersReportApi {
     this.#pollIntervalMs = Math.max(500, pollIntervalMs);
     this.#pollTimeoutMs = Math.max(this.#pollIntervalMs, pollTimeoutMs);
     this.#maxDocumentBytes = maxDocumentBytes;
+    this.#maxDecompressedBytes = Math.max(
+      1024,
+      Number(maxDecompressedBytes) || DEFAULT_MAX_DECOMPRESSED_BYTES
+    );
     this.#downloadTimeoutMs = Math.max(1000, Number(downloadTimeoutMs) || 30000);
   }
 
   /**
-   * @param {{ dataStartTime: string, dataEndTime?: string, marketplaceIds: string[] }} window
+   * @param {{
+   *   dataStartTime: string,
+   *   dataEndTime?: string,
+   *   marketplaceIds: string[],
+   *   neededOrderIds?: Iterable<string>|Set<string>|null
+   * }} window
    * @returns {Promise<{
    *   addresses: Map<string, { city: string|null, stateOrRegion: string|null, countryCode: string|null }>,
    *   reportId: string|null,
@@ -93,7 +106,12 @@ export class OrdersReportApi {
    *   bytes: number
    * }>}
    */
-  async fetchAddressIndex({ dataStartTime, dataEndTime, marketplaceIds }) {
+  async fetchAddressIndex({
+    dataStartTime,
+    dataEndTime,
+    marketplaceIds,
+    neededOrderIds = null
+  }) {
     const reportId = await this.#createReport({
       dataStartTime,
       dataEndTime,
@@ -120,7 +138,9 @@ export class OrdersReportApi {
 
     const document = await this.#getReportDocument(report.reportDocumentId);
     const { text, bytes } = await this.#downloadDocument(document);
-    const { addresses, rowCount } = parseOrdersReport(text, this.#reportType);
+    const { addresses, rowCount } = parseOrdersReport(text, this.#reportType, {
+      neededOrderIds
+    });
 
     return {
       addresses,
@@ -235,7 +255,28 @@ export class OrdersReportApi {
       );
     }
 
-    const payload = isGzip(buffer) ? gunzipSync(buffer) : buffer;
+    let payload;
+    try {
+      payload = isGzip(buffer)
+        ? gunzipSync(buffer, { maxOutputLength: this.#maxDecompressedBytes })
+        : buffer;
+    } catch (error) {
+      throw Object.assign(
+        new Error(
+          `Report document decompressed size exceeds the ${this.#maxDecompressedBytes} byte limit`
+        ),
+        { statusCode: 502, code: 'REPORT_TOO_LARGE', cause: error }
+      );
+    }
+
+    if (payload.byteLength > this.#maxDecompressedBytes) {
+      throw Object.assign(
+        new Error(
+          `Report document is ${payload.byteLength} bytes uncompressed, over the ${this.#maxDecompressedBytes} byte limit`
+        ),
+        { statusCode: 502, code: 'REPORT_TOO_LARGE' }
+      );
+    }
 
     return {
       text: decodeReportText(payload, response.headers.get('content-type')),
@@ -248,12 +289,13 @@ export class OrdersReportApi {
  * Parse report body based on configured report type (XML default, or flat TSV).
  * @param {string} text
  * @param {string} [reportType]
+ * @param {{ neededOrderIds?: Iterable<string>|Set<string>|null }} [options]
  */
-export function parseOrdersReport(text, reportType = DEFAULT_REPORT_TYPE) {
+export function parseOrdersReport(text, reportType = DEFAULT_REPORT_TYPE, options = {}) {
   if (isFlatFileReportType(reportType) || looksLikeFlatFile(text)) {
-    return parseOrdersFlatFile(text);
+    return parseOrdersFlatFile(text, options);
   }
-  return parseOrdersXmlFile(text);
+  return parseOrdersXmlFile(text, options);
 }
 
 function isFlatFileReportType(reportType) {
@@ -267,24 +309,43 @@ function looksLikeFlatFile(text) {
   return firstLine.includes('amazon-order-id') && firstLine.includes('\t');
 }
 
+function toNeededOrderIdSet(neededOrderIds) {
+  if (!neededOrderIds) {
+    return null;
+  }
+  if (neededOrderIds instanceof Set) {
+    return neededOrderIds.size > 0 ? neededOrderIds : null;
+  }
+  const set = new Set([...neededOrderIds].filter(Boolean));
+  return set.size > 0 ? set : null;
+}
+
 /**
  * Parses GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL (and similar) XML.
  * Address fields live under FulfillmentData/Address: City, State, Country.
+ * When neededOrderIds is set, only those order IDs are indexed (smaller Map).
  */
-export function parseOrdersXmlFile(text) {
+export function parseOrdersXmlFile(text, options = {}) {
   const addresses = new Map();
+  const needed = toNeededOrderIdSet(options.neededOrderIds);
   if (!text) {
     return { addresses, rowCount: 0 };
   }
 
-  const orderBlocks = String(text).match(/<Order\b[\s\S]*?<\/Order>/gi) || [];
+  // Iterate matches — avoid materializing a full array of every <Order> block.
+  const orderRe = /<Order\b[\s\S]*?<\/Order>/gi;
   let rowCount = 0;
+  let match;
 
-  for (const block of orderBlocks) {
+  while ((match = orderRe.exec(String(text))) !== null) {
     rowCount += 1;
+    const block = match[0];
     const orderId =
       xmlTagValue(block, 'AmazonOrderID') || xmlTagValue(block, 'AmazonOrderId');
     if (!orderId) {
+      continue;
+    }
+    if (needed && !needed.has(orderId)) {
       continue;
     }
 
@@ -304,6 +365,19 @@ export function parseOrdersXmlFile(text) {
     const existing = addresses.get(orderId);
     if (!existing || (!hasAnyValue(existing) && hasAnyValue(address))) {
       addresses.set(orderId, address);
+    }
+
+    if (needed && addresses.size >= needed.size) {
+      let complete = true;
+      for (const id of needed) {
+        if (!addresses.has(id)) {
+          complete = false;
+          break;
+        }
+      }
+      if (complete) {
+        break;
+      }
     }
   }
 
@@ -332,8 +406,9 @@ function xmlTagInner(xml, tagName) {
  * Parses the tab-delimited orders flat file into an order-id keyed address index.
  * One row per order item — first row with address data wins.
  */
-export function parseOrdersFlatFile(text) {
+export function parseOrdersFlatFile(text, options = {}) {
   const addresses = new Map();
+  const needed = toNeededOrderIdSet(options.neededOrderIds);
   if (!text) {
     return { addresses, rowCount: 0 };
   }
@@ -369,6 +444,9 @@ export function parseOrdersFlatFile(text) {
     if (!orderId) {
       continue;
     }
+    if (needed && !needed.has(orderId)) {
+      continue;
+    }
 
     const address = {
       city: cell(fields, cityIndex),
@@ -379,6 +457,19 @@ export function parseOrdersFlatFile(text) {
     const existing = addresses.get(orderId);
     if (!existing || (!hasAnyValue(existing) && hasAnyValue(address))) {
       addresses.set(orderId, address);
+    }
+
+    if (needed && addresses.size >= needed.size) {
+      let complete = true;
+      for (const id of needed) {
+        if (!addresses.has(id)) {
+          complete = false;
+          break;
+        }
+      }
+      if (complete) {
+        break;
+      }
     }
   }
 

@@ -107,7 +107,11 @@ service AmazonTransactionsService @(
   }
 
   /**
-   * Full Finances Transaction payload, plus enrichment fields.
+   * Finances transaction + enrichment.
+   * Default responseDetail=slim: header + contexts + items in Finances shape
+   * (description, relatedIdentifiers, totalAmount, breakdowns, contexts) +
+   * shippingAddress. Transaction-level breakdowns are omitted.
+   * Use full for the entire Finances graph.
    * @open keeps any extra Amazon properties in the OData response.
    */
   @open
@@ -199,7 +203,12 @@ service AmazonTransactionsService @(
      * Shipping address strategy:
      * orders (default: getOrder then one report for misses) | report
      */
-    addressSource          : String
+    addressSource          : String,
+    /**
+     * Response payload size:
+     * slim (default: header fields + shippingAddress) | full (entire Finances graph)
+     */
+    responseDetail         : String
   ) returns ListTransactionsResult;
 
   /**
@@ -222,7 +231,8 @@ service AmazonTransactionsService @(
     relatedIdentifierName  : String,
     relatedIdentifierValue : String,
     timezone               : String,
-    addressSource          : String
+    addressSource          : String,
+    responseDetail         : String
   ) returns ListTransactionsResult;
 
 }

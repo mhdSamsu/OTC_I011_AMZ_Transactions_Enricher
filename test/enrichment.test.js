@@ -104,6 +104,32 @@ describe('validateListTransactionsParams', () => {
       /addressSource must be one of/
     );
   });
+
+  it('defaults responseDetail to slim', () => {
+    const result = validateListTransactionsParams({
+      postedAfter: '2026-01-01T00:00:00Z'
+    });
+    assert.equal(result.responseDetail, 'slim');
+  });
+
+  it('accepts responseDetail=full', () => {
+    const result = validateListTransactionsParams({
+      postedAfter: '2026-01-01T00:00:00Z',
+      responseDetail: 'full'
+    });
+    assert.equal(result.responseDetail, 'full');
+  });
+
+  it('rejects invalid responseDetail', () => {
+    assert.throws(
+      () =>
+        validateListTransactionsParams({
+          postedAfter: '2026-01-01T00:00:00Z',
+          responseDetail: 'minimal'
+        }),
+      /responseDetail must be one of/
+    );
+  });
 });
 
 describe('log sanitizers', () => {
@@ -203,11 +229,100 @@ describe('enrichTransactions', () => {
       }
     ];
 
-    const [enriched] = enrichTransactions(transactions, new Map());
+    const [enriched] = enrichTransactions(transactions, new Map(), undefined, {
+      responseDetail: 'full'
+    });
     assert.equal(enriched.description, 'Order Payment');
     assert.equal(enriched.items[0].contexts[0].asin, 'B07FGXZQZ1');
     assert.equal(enriched.contexts[0].storeName, 'Store 1');
     assert.equal(enriched.breakdowns[0].breakdownType, 'Sales');
+  });
+
+  it('keeps Finances item shape when responseDetail=slim (default)', () => {
+    const transactions = [
+      {
+        transactionId: 'tx-slim',
+        transactionType: 'Shipment',
+        description: 'Order Payment',
+        items: [
+          {
+            description: 'Vitamin D',
+            totalAmount: { currencyCode: 'USD', currencyAmount: 12 },
+            relatedIdentifiers: [
+              {
+                itemRelatedIdentifierName: 'ORDER_ADJUSTMENT_ITEM_ID',
+                itemRelatedIdentifierValue: 'item-1'
+              }
+            ],
+            contexts: [
+              {
+                contextType: 'ProductContext',
+                asin: 'B07FGXZQZ1',
+                sku: 'sku-12',
+                quantityShipped: 2
+              }
+            ],
+            breakdowns: [
+              {
+                breakdownType: 'Sales',
+                breakdownAmount: { currencyCode: 'USD', currencyAmount: 12 },
+                breakdowns: [
+                  {
+                    breakdownType: 'ProductCharges',
+                    breakdownAmount: { currencyCode: 'USD', currencyAmount: 10 },
+                    breakdowns: []
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        contexts: [{ contextType: 'AmazonPayContext', storeName: 'Store' }],
+        breakdowns: [{ breakdownType: 'Sales' }],
+        relatedIdentifiers: []
+      }
+    ];
+    const [enriched] = enrichTransactions(transactions, new Map());
+    assert.equal(enriched.transactionId, 'tx-slim');
+    assert.equal(enriched.breakdowns, undefined);
+    assert.deepEqual(enriched.contexts, [
+      { contextType: 'AmazonPayContext', storeName: 'Store' }
+    ]);
+    assert.equal(enriched.items.length, 1);
+    assert.deepEqual(enriched.items[0], {
+      description: 'Vitamin D',
+      totalAmount: { currencyCode: 'USD', currencyAmount: 12 },
+      relatedIdentifiers: [
+        {
+          itemRelatedIdentifierName: 'ORDER_ADJUSTMENT_ITEM_ID',
+          itemRelatedIdentifierValue: 'item-1'
+        }
+      ],
+      breakdowns: [
+        {
+          breakdownType: 'Sales',
+          breakdownAmount: { currencyCode: 'USD', currencyAmount: 12 },
+          breakdowns: [
+            {
+              breakdownType: 'ProductCharges',
+              breakdownAmount: { currencyCode: 'USD', currencyAmount: 10 },
+              breakdowns: []
+            }
+          ]
+        }
+      ],
+      contexts: [
+        {
+          contextType: 'ProductContext',
+          asin: 'B07FGXZQZ1',
+          sku: 'sku-12',
+          quantityShipped: 2
+        }
+      ]
+    });
+    assert.equal(enriched.items[0].sku, undefined);
+    assert.equal(enriched.items[0].asin, undefined);
+    assert.equal(enriched.items[0].quantityShipped, undefined);
   });
 });
 
@@ -391,6 +506,36 @@ describe('FinancesApi.listAllTransactions', () => {
     );
     assert.equal(result.nextToken, null);
     assert.deepEqual(calls, [null, 'page-2', 'page-3']);
+    assert.equal(result.financesTransactionsSeen, 3);
+  });
+
+  it('filters while paging when keepTransaction is provided', async () => {
+    const { FinancesApi } = await import('../srv/lib/amazon/finances-api.js');
+    const client = {
+      async get() {
+        return {
+          payload: {
+            transactions: [
+              { transactionId: 'ship', transactionType: 'Shipment' },
+              { transactionId: 'fee', transactionType: 'ServiceFee' },
+              { transactionId: 'ref', transactionType: 'Refund' }
+            ]
+          }
+        };
+      }
+    };
+    const result = await new FinancesApi(client).listAllTransactions(
+      { postedAfter: '2026-01-01T00:00:00Z' },
+      {
+        keepTransaction: (tx) =>
+          ['SHIPMENT', 'REFUND'].includes(String(tx.transactionType).toUpperCase())
+      }
+    );
+    assert.deepEqual(
+      result.transactions.map((t) => t.transactionId),
+      ['ship', 'ref']
+    );
+    assert.equal(result.financesTransactionsSeen, 3);
   });
 
   it('stops when the first page has no nextToken', async () => {

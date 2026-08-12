@@ -13,6 +13,11 @@ import {
   isValidAddressSource,
   normalizeAddressSource
 } from '../address/address-resolver.js';
+import {
+  RESPONSE_DETAILS,
+  isValidResponseDetail,
+  normalizeResponseDetail
+} from './enrich-transactions.js';
 
 const TRANSACTION_STATUSES = new Set(['DEFERRED', 'RELEASED']);
 const RELATED_IDENTIFIER_NAMES = new Set(['ORDER_ID', 'FINANCIAL_EVENT_GROUP_ID']);
@@ -31,7 +36,8 @@ export function validateListTransactionsParams(params = {}, options = {}) {
     transactionStatus,
     relatedIdentifierName,
     relatedIdentifierValue,
-    addressSource
+    addressSource,
+    responseDetail
   } = params;
 
   const hasRelatedFilter = Boolean(relatedIdentifierName || relatedIdentifierValue);
@@ -96,6 +102,12 @@ export function validateListTransactionsParams(params = {}, options = {}) {
     );
   }
 
+  if (!isValidResponseDetail(responseDetail)) {
+    throw validationError(
+      `responseDetail must be one of: ${Object.values(RESPONSE_DETAILS).join(', ')}`
+    );
+  }
+
   return {
     // Amazon listTransactions expects UTC instants
     postedAfter: after ? after.toISOString() : undefined,
@@ -104,7 +116,8 @@ export function validateListTransactionsParams(params = {}, options = {}) {
     transactionStatus: transactionStatus || undefined,
     relatedIdentifierName: relatedIdentifierName || undefined,
     relatedIdentifierValue: relatedIdentifierValue || undefined,
-    addressSource: normalizeAddressSource(addressSource)
+    addressSource: normalizeAddressSource(addressSource),
+    responseDetail: normalizeResponseDetail(responseDetail)
   };
 }
 

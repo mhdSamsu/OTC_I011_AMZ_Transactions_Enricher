@@ -167,6 +167,28 @@ describe('parseOrdersXmlFile', () => {
     });
     assert.equal(addresses.get('111-0000002-0000002').city, null);
   });
+
+  it('indexes only neededOrderIds when provided', () => {
+    const xml = `<?xml version="1.0"?>
+<AmazonEnvelope>
+  <Message>
+    <Order>
+      <AmazonOrderID>111-0000001-0000001</AmazonOrderID>
+      <FulfillmentData><Address><City>Seattle</City><State>WA</State><Country>US</Country></Address></FulfillmentData>
+    </Order>
+    <Order>
+      <AmazonOrderID>111-0000002-0000002</AmazonOrderID>
+      <FulfillmentData><Address><City>Austin</City><State>TX</State><Country>US</Country></Address></FulfillmentData>
+    </Order>
+  </Message>
+</AmazonEnvelope>`;
+    const { addresses, rowCount } = parseOrdersXmlFile(xml, {
+      neededOrderIds: ['111-0000002-0000002']
+    });
+    assert.equal(rowCount, 2);
+    assert.equal(addresses.has('111-0000001-0000001'), false);
+    assert.equal(addresses.get('111-0000002-0000002').city, 'Austin');
+  });
 });
 
 describe('OrdersReportApi', () => {
