@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Validate listTransactions query parameters before calling Amazon.
- * Mirrors SP-API rules so callers get early, clear CAP errors.
- * Date-times without an offset use the request timezone when provided;
- * otherwise they are treated as UTC.
+ * Validate listTransactions / listMissing query parameters before calling Amazon.
+ * Mirrors SP-API rules so callers get early CAP errors (400) instead of SP-API noise.
+ * Also normalizes addressSource (default orders) and responseDetail (default slim).
+ * Date-times without an offset use the request timezone when provided; else UTC.
  */
 
 import { parseDateTime } from './timezone.js';

@@ -3,10 +3,13 @@
 /**
  * Match Amazon Finances Shipment / Refund transactions against S/4HANA.
  *
- * Shipment source: Sales Order
- * Refund source:   Credit Memo Request
+ * | Amazon type | S/4 source            | Match key                                      |
+ * |-------------|-----------------------|------------------------------------------------|
+ * | SHIPMENT    | Sales Order           | CustomerReference = `{ORDER_ID}-{SHIPMENT_ID}` |
+ * | REFUND      | Credit Memo Request   | PurchaseOrderByCustomer = `REFUND_ID`          |
  *
- * Refund is posted when PurchaseOrderByCustomer = REFUND_ID.
+ * Rows missing the required relatedIdentifiers cannot be matched and are
+ * treated as not posted (isTransactionPostedInS4 → false → stay "missing").
  */
 
 import {

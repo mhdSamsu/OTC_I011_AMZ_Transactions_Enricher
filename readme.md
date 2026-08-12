@@ -10,6 +10,21 @@ Address enrichment (default: **`orders`**):
 
 ![AMZ Transactions Enricher — Architecture](docs/amz-transactions-enricher-architecture.png)
 
+## Code map
+
+| Path | Role |
+| --- | --- |
+| `srv/amazon-transactions-service.cds` / `.js` | OData contract + thin CAP adapter |
+| `srv/lib/enrich/transaction-enricher.js` | Pipeline composition root (pull → optional S/4 → address → combine) |
+| `srv/lib/enrich/enrich-transactions.js` | Slim/full projection, ORDER_ID, DEFERRED/RELEASED |
+| `srv/lib/address/address-resolver.js` | `orders` (getOrder + report misses) / `report` strategies |
+| `srv/lib/amazon/orders-api.js` | getOrder + 800-call pause + 429 counter reset |
+| `srv/lib/amazon/orders-report-api.js` | create / poll / download / parse orders report |
+| `srv/lib/amazon/finances-api.js` | listTransactions paging |
+| `srv/lib/s4/s4-sales-order-match.js` | Missing-tx match keys (Shipment / Refund) |
+| `srv/lib/http/xml-accept-middleware.js` | Accept XML → convert (skip `responseDetail=full`) |
+| `srv/server.js` | compression, `/health`, XML middleware |
+
 ## Endpoint
 
 ```

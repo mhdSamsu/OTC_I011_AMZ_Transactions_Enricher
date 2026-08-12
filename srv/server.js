@@ -14,13 +14,14 @@ import { createXmlAcceptMiddleware } from './lib/http/xml-accept-middleware.js';
 loadLocalEnvFile();
 
 cds.on('bootstrap', (app) => {
-  // Prefer gzip/deflate when clients send Accept-Encoding (CPI, browsers, curl).
+  // Gzip/deflate only when the client sends Accept-Encoding (no forced compression).
   app.use(compression());
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'UP' });
   });
-  // Honor Accept: application/xml (and $format=xml) by converting JSON payloads.
-  // Large listTransactions responses stay JSON (XML conversion is gated).
+  // Accept: application/xml (or $format=xml) → JSON body converted to XML.
+  // Enrich paths: convert slim by default; skip only responseDetail=full
+  // (or XML_ACCEPT_ENRICH=false). See xml-accept-middleware.js.
   app.use(createXmlAcceptMiddleware());
 });
 

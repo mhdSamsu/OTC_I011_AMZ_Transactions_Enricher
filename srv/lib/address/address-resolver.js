@@ -5,13 +5,17 @@
  *
  * Strategies (request param `addressSource`):
  * - orders — getOrder first; one XML/flat orders report for misses (default)
- * - report — Reports API only (no getOrder)
+ * - report — Reports API only (no getOrder); requires postedAfter + marketplaceId
  *
- * Report fallback is batched once per request (not per order) and only runs
- * when getOrder left addresses UNAVAILABLE/ERROR and a report window is available.
+ * Default `orders` soft-fallback rules:
+ * - At most one report per request (batched for all misses, not per order)
+ * - Candidates: getOrder status UNAVAILABLE or ERROR
+ * - Skipped (silently keeps getOrder results) when reportApi is unset, or when
+ *   postedAfter / marketplaceId is missing (report create needs both)
+ * - Report failure does not fail the request — getOrder statuses are kept
  *
- * The orders report is keyed on last-updated-date, so the Finances posted
- * window is padded via buildReportWindow before createReport.
+ * Window: Finances postedAfter/postedBefore → Reports dataStart/dataEnd via
+ * buildReportWindow (lookback/lookahead pad; end at least ~2 min in the past).
  */
 const DEFAULT_LOOKBACK_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_LOOKAHEAD_MS = 15 * 60 * 1000;
@@ -93,9 +97,12 @@ export class AddressResolver {
   }
 
   /**
-   * One report for all getOrder misses — skip entirely when nothing to fill.
+   * One report for all getOrder misses.
+   * No-op when reportApi / postedAfter / marketplaceId is missing, or when
+   * every order already resolved — callers keep existing Map entries.
    */
   async #fillMissesFromReport(addresses, uniqueIds, options, metrics) {
+    // Soft skip: without marketplaceId or postedAfter we cannot createReport.
     if (!this.#reportApi || !options.postedAfter || !options.marketplaceId) {
       return;
     }
@@ -142,7 +149,7 @@ export class AddressResolver {
     } catch (error) {
       metrics.reportMs += Date.now() - startedAt;
       metrics.reportError = error.code || 'REPORT_FAILED';
-      // Soft fallback: keep getOrder UNAVAILABLE/ERROR results.
+      // Soft fallback: do not throw — leave getOrder UNAVAILABLE/ERROR as-is.
     }
   }
 

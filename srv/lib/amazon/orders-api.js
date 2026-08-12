@@ -7,13 +7,22 @@ import { normalizeApiPath } from './api-path.js';
  * Orders API v2026-01-01 — per-order shipping address lookup.
  *
  * Uses getOrder with includedData=RECIPIENT (role-based PII; RDT not required).
- * Retries use the shared SpApiClient (failure-only: 429 / 5xx / network)
- * with a fixed 1-minute wait between attempts (ignores Retry-After / exponential).
- * After every ORDERS_MAX_CALLS_BEFORE_WAIT getOrder calls (default 800), logs a
- * 429-style wait message, pauses retryWaitMs, then continues the batch.
- * A real HTTP 429 (retries exhausted) resets that call counter so the next
- * proactive pause starts fresh after Amazon already throttled us.
- * HTTP 404 (order not found) → shippingAddressStatus UNAVAILABLE (not ERROR).
+ *
+ * Status mapping:
+ * - RESOLVED — recipient.deliveryAddress has city/state/country
+ * - UNAVAILABLE — HTTP 404, or success with empty recipient address
+ * - ERROR — other failures after retries (incl. exhausted 429, 403)
+ *
+ * Throttle / retry (per batch of unique order IDs):
+ * - SpApiClient retries 429/5xx/network with fixed retryWaitMs (default 60s)
+ * - After every maxCallsBeforeWait successful-or-failed getOrder calls
+ *   (default 800), pause retryWaitMs then continue (proactive cool-down)
+ * - Real exhausted 429 resets that counter so the next proactive pause is
+ *   a full 800 calls later (Amazon already forced waits during retries)
+ *
+ * The proactive pause reuses the same warn text as SpApiClient 429 retries
+ * (`SP-API HTTP 429 received — will retry`) with reason ORDERS_MAX_CALLS_BEFORE_WAIT
+ * so ops can filter on `reason` if needed.
  *
  * @see https://developer-docs.amazon.com/sp-api/reference/getorder-3
  */
@@ -198,6 +207,7 @@ export class OrdersApi {
 
     const waitMs = this.#retryWaitMs;
     stats.ordersMaxCallWaits += 1;
+    // Intentional same message as SpApiClient 429 retries; distinguish via `reason`.
     LOG.warn('SP-API HTTP 429 received — will retry', {
       method: 'GET',
       path: `${this.#ordersPath}/*`,

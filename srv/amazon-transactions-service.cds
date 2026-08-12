@@ -1,9 +1,20 @@
 /**
  * OTC_I011_AMZ_Transactions_Enricher
  * ----------------------------------
- * CAP facade over SP-API Finances listTransactions, with optional S/4HANA
- * missing-transaction catch-up (Sales Order / Credit Memo Request match).
- * Shipping address enrichment uses Reports and/or Orders getOrder.
+ * CAP facade over SP-API Finances listTransactions.
+ *
+ * Operations:
+ * - listTransactionsWithShippingAddress — enrich all Shipment/Refund rows
+ * - listMissingTransactionsWithShippingAddress — same shape, but only rows
+ *   not yet in S/4 (Sales Order Customer Ref / Credit Memo PurchaseOrderByCustomer)
+ *
+ * Key request params (beyond Finances listTransactions):
+ * - timezone — IANA id for postedDate / process timestamps (default UTC)
+ * - addressSource — orders (default: getOrder + one report for misses) | report
+ * - responseDetail — slim (default: Finances-shaped items + shippingAddress) | full
+ *
+ * Response: deferred + released groups (by Amazon transactionStatus).
+ * Accept: application/xml → ListTransactionsResult (skipped for responseDetail=full).
  */
 service AmazonTransactionsService @(
   path     : 'amazon-transactions',

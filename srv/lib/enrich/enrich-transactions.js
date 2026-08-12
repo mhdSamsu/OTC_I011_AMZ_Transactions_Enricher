@@ -3,11 +3,15 @@
 /**
  * Extract Amazon order IDs and merge shipping addresses onto Finances transactions.
  *
- * responseDetail:
- * - slim (default) — header fields + contexts + slim items in Finances shape
- *   (description, relatedIdentifiers, totalAmount, breakdowns, contexts as-is)
- *   + shippingAddress (no transaction-level breakdowns)
- * - full — entire Finances transaction graph plus shippingAddress
+ * responseDetail (request param, default slim):
+ * - slim — keep Finances header fields + contexts; project items in Finances
+ *   shape (description, relatedIdentifiers, totalAmount, breakdowns, contexts).
+ *   SKU/ASIN/qty stay under item contexts (ProductContext), not item root.
+ *   Transaction-level breakdowns are omitted. Always adds shippingAddress.
+ * - full — spread the entire Finances transaction object + shippingAddress
+ *
+ * Also: ORDER_ID extraction, SHIPMENT/REFUND filter helpers, DEFERRED/RELEASED
+ * partition, and group summaries for the OData response.
  */
 
 import { formatTimestamp } from './timezone.js';

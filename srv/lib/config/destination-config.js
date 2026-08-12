@@ -88,9 +88,12 @@ export async function loadConfigFromDestination(
         'SP_API_FINANCES_TRANSACTIONS_PATH',
         '/finances/2024-06-19/transactions'
       ),
+      // Proactive getOrder cool-down: pause after N calls, wait ordersRetryWaitMs.
+      // Real exhausted 429 resets the N-counter (see OrdersApi).
       maxOrdersCallsBeforeWait: Number(
         cfg('SP_API_ORDERS_MAX_CALLS_BEFORE_WAIT', '800')
       ),
+      // Fixed wait for getOrder retries and for the max-calls pause (ms).
       ordersRetryWaitMs: Number(cfg('SP_API_ORDERS_RETRY_WAIT_MS', '60000')),
       maxRetries: Number(cfg('SP_API_MAX_RETRIES', '3')),
       requestTimeoutMs: Number(cfg('SP_API_TIMEOUT_MS', '30000')),

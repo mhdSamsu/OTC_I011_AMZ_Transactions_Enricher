@@ -1,8 +1,20 @@
 'use strict';
 
 /**
- * Composition root for listTransactions + shipping-address enrichment,
- * and for S/4HANA missing-transaction detection (delay / catch-up posting).
+ * Composition root for Amazon Finances enrichment (and optional S/4 catch-up).
+ *
+ * Request pipeline (ops log step names in parentheses):
+ *   1. Validate params (addressSource, responseDetail, timezone, …)
+ *   2. Finances listTransactions — SHIPMENT/REFUND only ("Pull Transactions")
+ *   3. Optional: S/4 Sales Order + Credit Memo match ("Match S/4")
+ *      → keep only rows not yet posted (listMissing… operations)
+ *   4. Resolve shipping addresses ("Resolve Address")
+ *      → AddressResolver: getOrder, then one report for misses (default)
+ *   5. Merge addresses + project slim|full payload ("Combine Address")
+ *   6. Partition DEFERRED vs RELEASED and return ListTransactionsResult
+ *
+ * Clients are process-wide singletons (see getServices) so LWA tokens and
+ * report rate limiters are shared across concurrent CAP requests.
  */
 import cds from '@sap/cds';
 import { getConfig } from '../config/config.js';

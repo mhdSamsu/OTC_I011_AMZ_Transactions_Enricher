@@ -11,6 +11,15 @@ import { normalizeApiPath } from './api-path.js';
  * require an RDT; Direct-to-Consumer Shipping (Restricted) role is still required.
  * Flat-file report type remains supported via SP_API_ORDERS_REPORT_TYPE.
  *
+ * Flow: createReport → poll until DONE/CANCELLED/FATAL → download document URL
+ * (presigned; no LWA token) → gunzip if needed → parse XML or TSV into
+ * orderId → { city, stateOrRegion, countryCode }.
+ *
+ * Size guards: maxDocumentBytes (compressed download) and maxDecompressedBytes
+ * (after gunzip / uncompressed). Download currently buffers then checks size.
+ * When neededOrderIds is set, only those IDs are kept in the Map (parse may
+ * stop early once every needed id has been seen).
+ *
  * @see https://developer-docs.amazon.com/sp-api/docs/report-type-values-order
  */
 const DEFAULT_REPORT_TYPE = 'GET_XML_ALL_ORDERS_DATA_BY_LAST_UPDATE_GENERAL';
@@ -219,6 +228,9 @@ export class OrdersReportApi {
 
   /**
    * Pre-signed document URL — fetch WITHOUT the SP-API access token.
+   * Forces Accept-Encoding: identity so we control gzip via gunzipSync.
+   * Size is enforced after the body is buffered (maxDocumentBytes), then again
+   * after decompress (maxDecompressedBytes / gunzip maxOutputLength).
    */
   async #downloadDocument(document) {
     const controller = new AbortController();

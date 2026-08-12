@@ -10,7 +10,9 @@ const LOG = cds.log('amazon-transactions');
 
 /**
  * CAP adapter for AmazonTransactionsService.
- * Auth: CDS @requires + XSUAA. Business logic lives under srv/lib/.
+ * Thin handler: validate auth is CDS/XSUAA; business logic is in
+ * srv/lib/enrich/transaction-enricher.js (composition root).
+ * Completion logs include address + S/4 metrics from onMetrics.
  */
 export default class AmazonTransactionsService extends cds.ApplicationService {
   async init() {

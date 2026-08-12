@@ -4,6 +4,10 @@ import { normalizeApiPath } from './api-path.js';
 
 /**
  * Finances API v2024-06-19 — listTransactions with nextToken paging.
+ *
+ * listAllTransactions walks pages until nextToken is exhausted or maxPages
+ * is hit. Optional keepTransaction predicate filters each page in-memory
+ * (enricher keeps SHIPMENT/REFUND only so other types never reach address lookup).
  */
 const DEFAULT_MAX_PAGES = 500;
 const DEFAULT_FINANCES_TRANSACTIONS_PATH = '/finances/2024-06-19/transactions';
